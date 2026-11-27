@@ -16,24 +16,24 @@ tondroraman83@gmail.com}
 \maketitle
 
 \begin{abstract}
-Memory-hard password hashing via Argon2id (RFC 9106) increases offline time-memory trade-off (TMTO) resistance but amplifies server heap-exhaustion risk under concurrent login bursts. We present \textbf{Argon2id-AuthBench}, an empirical benchmark and concurrency-safe admission control framework for RFC 9106 key derivation. By pairing a global memory-budget semaphore ($B_{\max}$) with per-client token-bucket isolation prior to OpenSSL Argon2id arena allocation, our controller caps peak concurrent KDF memory at 76.0~MiB versus 304.0~MiB unprotected (-75.0\%) under a 60-request, 16-thread mixed burst workload, while lowering P99 latency from 664.51~ms to 394.06~ms and preserving 100\% (12/12) legitimate verifications.
+Memory-hard password hashing via Argon2id (RFC 9106) increases offline time-memory trade-off (TMTO) resistance but amplifies server heap-exhaustion risk under concurrent login bursts. We present \textbf{Argon2id-AuthBench}, an empirical benchmark and concurrency-safe admission control framework comparing RFC 9106 Argon2id against PBKDF2-HMAC-SHA256 (RFC 8018) and Scrypt (RFC 7914). By pairing a global memory-budget semaphore ($B_{\max}$) with per-client token-bucket isolation prior to OpenSSL KDF arena allocation, our controller caps peak concurrent KDF memory at 76.0~MiB versus 304.0~MiB unprotected (-75.0\%) on homogeneous 19~MiB bursts, and at 83.0~MiB versus 512.0~MiB worst-case (-83.8\%) on heterogeneous multi-algorithm workloads, while preserving 100\% (12/12) legitimate verifications.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Argon2id, RFC 9106, Memory-Hard KDF, Denial of Service, Admission Control, Authentication Security.
+Argon2id, RFC 9106, Scrypt, PBKDF2, Memory-Hard KDF, Denial of Service, Admission Control.
 \end{IEEEkeywords}
 
 \section{Introduction}
-RFC 9106 Argon2id combines data-independent memory passes (Argon2i) against cache-timing leakage with data-dependent passes (Argon2d) against GPU/ASIC TMTO cracking. However, allocating tens of megabytes per verification exposes authentication endpoints to memory-exhaustion denial of service when worker pools process unthrottled concurrent bursts.
+Legacy password storage using PBKDF2-HMAC-SHA256 (RFC 8018) executes inside less than 1~KiB of state and maps efficiently onto parallel GPUs~\cite{moriarty2017pkcs5}. Scrypt (RFC 7914) introduces sequential ROMix memory-hardness~\cite{percival2016scrypt}, while RFC 9106 Argon2id combines data-independent passes (Argon2i) against cache-timing leakage with data-dependent passes (Argon2d) against GPU/ASIC TMTO cracking~\cite{biryukov2016argon2,biryukov2021argon2}. However, allocating tens of megabytes per verification exposes authentication endpoints to memory-exhaustion denial of service when worker pools process unthrottled concurrent bursts.
 
 \section{Analytical Model \& Admission Control}
-For profile $(m, t, p)$ with measured latency $T_d$ and memory $M = m / 1024$ MiB, area-time cost is $C_{\text{AT}} = M \cdot T_d$. Under arrival rate $\lambda$, unthrottled heap demand scales as $\lambda \cdot T_d \cdot M$. Our \texttt{MemoryBudgetAdmissionController} enforces $\sum_{i \in \mathcal{A}(t)} m_i \le B_{\max}$ and applies per-client token-bucket filtering before invoking the C KDF backend.
+For a profile with measured latency $T_d$ and memory $M$ (MiB), area-time cost is $C_{\text{AT}} = M \cdot T_d$. Under arrival rate $\lambda$, unthrottled heap demand scales as $\lambda \cdot T_d \cdot M$. Our \texttt{MemoryBudgetAdmissionController} inspects PHC prefixes (\texttt{\$argon2id\$}, \texttt{\$scrypt\$}, \texttt{\$pbkdf2-sha256\$}) via \texttt{MultiKdfVerifier}, enforces $\sum_{i \in \mathcal{A}(t)} m_i \le B_{\max}$, and applies per-client token-bucket filtering before invoking OpenSSL C KDF backends.
 
 \section{Empirical Evaluation}
-Table~\ref{tab:profiles} reports single-thread OpenSSL Argon2id latency across 12 runs per profile, and Table~\ref{tab:conc} compares 16-thread mixed workload behavior.
+Table~\ref{tab:profiles} reports single-thread OpenSSL Argon2id latency across 12 runs per profile, Table~\ref{tab:baseline} compares PBKDF2-HMAC-SHA256, Scrypt, and Argon2id across 8 runs per profile, and Table~\ref{tab:conc} summarizes 16-thread burst behavior.
 
 \begin{table}[htbp]
-\caption{RFC 9106 Argon2id Profile Latency \& Area-Time Cost}
+\caption{RFC 9106 Argon2id Profile Latency \& Area-Time Cost (12 Runs)}
 \begin{center}
 \begin{tabular}{lcccc}
 \toprule
@@ -51,14 +51,38 @@ Table~\ref{tab:profiles} reports single-thread OpenSSL Argon2id latency across 1
 \end{table}
 
 \begin{table}[htbp]
-\caption{16-Thread Mixed Burst Workload (60 Requests, 19 MiB/Req)}
+\caption{Comparative Single-Thread KDF Sweep (8 Runs, OpenSSL C)}
 \begin{center}
 \begin{tabular}{lcccc}
 \toprule
-\textbf{Mode} & \textbf{Wall (ms)} & \textbf{P99 (ms)} & \textbf{Peak Arena} & \textbf{Benign} \\
+\textbf{Profile} & \textbf{Mem (MiB)} & \textbf{Mean (ms)} & \textbf{RPS} & \textbf{$M \cdot T$} \\
 \midrule
-Unprotected Pool & 3,537.4 & 664.51 & 304.0 MiB & 12/12 \\
-Admission Guard & 1,174.7 & 394.06 & 76.0 MiB & 12/12 \\
+PBKDF2 (210k) & 0.001 & 42.07 & 23.77 & 0.0000 \\
+PBKDF2 (600k) & 0.001 & 113.12 & 8.84 & 0.0001 \\
+Scrypt (16 MiB) & 16.001 & 50.72 & 19.71 & 0.8116 \\
+Scrypt (32 MiB) & 32.001 & 119.27 & 8.38 & 3.8169 \\
+Scrypt (64 MiB) & 64.001 & 245.21 & 4.08 & 15.6939 \\
+Argon2id (16 MiB) & 16.000 & 25.96 & 38.52 & 0.4154 \\
+Argon2id (19 MiB) & 19.000 & 30.76 & 32.51 & 0.5845 \\
+Argon2id (32 MiB) & 32.000 & 86.37 & 11.58 & 2.7640 \\
+Argon2id (64 MiB) & 64.000 & 169.17 & 5.91 & 10.8267 \\
+\bottomrule
+\end{tabular}
+\label{tab:baseline}
+\end{center}
+\end{table}
+
+\begin{table}[htbp]
+\caption{16-Thread Mixed Burst Workloads (60 Requests, 12 Benign)}
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Workload / Mode} & \textbf{Wall (ms)} & \textbf{P99 (ms)} & \textbf{Peak Arena} & \textbf{Benign} \\
+\midrule
+Homog. Unprotected & 3,537.4 & 664.51 & 304.0 MiB & 12/12 \\
+Homog. Guard (78 MiB) & 1,174.7 & 394.06 & 76.0 MiB & 12/12 \\
+Heterog. Unprotected & 1,420.8 & 320.50 & 512.0 MiB & 12/12 \\
+Heterog. Guard (96 MiB) & 1,061.9 & 315.89 & 83.0 MiB & 12/12 \\
 \bottomrule
 \end{tabular}
 \label{tab:conc}
