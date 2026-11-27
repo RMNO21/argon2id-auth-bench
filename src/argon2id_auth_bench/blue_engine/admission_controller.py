@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Dict
 
-from argon2id_auth_bench.blue_engine.kdf_engine import Argon2idKdfEngine
+from argon2id_auth_bench.blue_engine.baseline_kdfs import MultiKdfVerifier
 from argon2id_auth_bench.models import (
     AdmissionDecision,
     AdmissionStatus,
@@ -63,11 +63,11 @@ class MemoryBudgetAdmissionController:
         encoded_hash: str,
     ) -> AdmissionDecision:
         """
-        Subject an Argon2id verification request to per-client rate limiting and
-        global memory-budget admission before allocating KDF arenas.
+        Subject a KDF verification request ($argon2id$, $scrypt$, or $pbkdf2-sha256$)
+        to per-client rate limiting and global memory-budget admission before
+        allocating KDF arenas.
         """
-        profile, _, _ = Argon2idKdfEngine.parse_phc(encoded_hash)
-        req_mem_kib = profile.memory_cost_kib
+        _, req_mem_kib = MultiKdfVerifier.extract_memory_kib(encoded_hash)
         t_enter = time.perf_counter()
 
         with self._cond:
@@ -108,7 +108,7 @@ class MemoryBudgetAdmissionController:
 
         wait_ms = (time.perf_counter() - t_enter) * 1000.0
         try:
-            verified, telemetry = Argon2idKdfEngine.verify_password(password, encoded_hash)
+            verified, telemetry = MultiKdfVerifier.verify_any(password, encoded_hash)
         finally:
             with self._cond:
                 self._active_memory_kib -= req_mem_kib

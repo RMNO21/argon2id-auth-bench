@@ -15,6 +15,12 @@ class AdmissionStatus(str, Enum):
     RATE_LIMITED = "RATE_LIMITED"
 
 
+class KdfAlgorithm(str, Enum):
+    ARGON2ID = "argon2id"
+    SCRYPT = "scrypt"
+    PBKDF2_SHA256 = "pbkdf2-sha256"
+
+
 @dataclass(frozen=True)
 class Argon2Profile:
     """
@@ -74,6 +80,82 @@ IOT_GATEWAY_CONSTRAINED = Argon2Profile(
 )
 
 
+@dataclass(frozen=True)
+class Pbkdf2Profile:
+    """
+    RFC 8018 / NIST SP 800-132 PBKDF2-HMAC-SHA256 parameter profile.
+    """
+
+    name: str
+    iterations: int
+    length: int = 32
+    salt_length: int = 16
+
+    def __post_init__(self) -> None:
+        if self.iterations < 1000:
+            raise ValueError(f"PBKDF2 iterations must be >= 1000, got {self.iterations}")
+        if self.salt_length < 16:
+            raise ValueError(f"salt_length must be >= 16 bytes, got {self.salt_length}")
+        if self.length < 16:
+            raise ValueError(f"Derived key length must be >= 16 bytes, got {self.length}")
+
+    @property
+    def memory_cost_kib(self) -> int:
+        # HMAC-SHA256 working state fits in < 1 KiB of L1 cache / stack
+        return 1
+
+    @property
+    def memory_mib(self) -> float:
+        return self.memory_cost_kib / 1024.0
+
+
+@dataclass(frozen=True)
+class ScryptProfile:
+    """
+    RFC 7914 Scrypt parameter tuple (N, r, p) with output and salt sizes.
+    ROMix sequential memory per lane is 128 * N * r bytes.
+    """
+
+    name: str
+    n: int
+    r: int
+    p: int = 1
+    length: int = 32
+    salt_length: int = 16
+
+    def __post_init__(self) -> None:
+        if self.n < 2 or (self.n & (self.n - 1)) != 0:
+            raise ValueError(f"RFC 7914 requires N to be a power of 2 > 1, got {self.n}")
+        if self.r < 1:
+            raise ValueError(f"r must be >= 1, got {self.r}")
+        if self.p < 1:
+            raise ValueError(f"p must be >= 1, got {self.p}")
+        if self.salt_length < 16:
+            raise ValueError(f"salt_length must be >= 16 bytes, got {self.salt_length}")
+        if self.length < 16:
+            raise ValueError(f"Derived key length must be >= 16 bytes, got {self.length}")
+
+    @property
+    def romix_bytes(self) -> int:
+        return 128 * self.n * self.r
+
+    @property
+    def memory_cost_kib(self) -> int:
+        return (128 * self.n * self.r + 128 * self.r * self.p) // 1024
+
+    @property
+    def memory_mib(self) -> float:
+        return self.memory_cost_kib / 1024.0
+
+
+PBKDF2_LEGACY_210K = Pbkdf2Profile(name="pbkdf2_sha256_210k", iterations=210_000)
+PBKDF2_OWASP_600K = Pbkdf2Profile(name="pbkdf2_sha256_600k", iterations=600_000)
+
+SCRYPT_RFC7914_16MIB = ScryptProfile(name="scrypt_16mib_n16384_r8_p1", n=16384, r=8, p=1)
+SCRYPT_OWASP_32MIB = ScryptProfile(name="scrypt_32mib_n32768_r8_p1", n=32768, r=8, p=1)
+SCRYPT_OWASP_64MIB = ScryptProfile(name="scrypt_64mib_n65536_r8_p1", n=65536, r=8, p=1)
+
+
 @dataclass
 class KdfTelemetry:
     profile_name: str
@@ -82,6 +164,33 @@ class KdfTelemetry:
     lanes: int
     latency_ms: float
     verified: bool = True
+    algorithm: KdfAlgorithm = KdfAlgorithm.ARGON2ID
+
+
+@dataclass
+class TmtoTradeoffPoint:
+    """
+    Attacker time-memory trade-off point at retained memory fraction alpha in (0, 1].
+    """
+
+    memory_fraction: float
+    attacker_memory_mib: float
+    attacker_time_multiplier: float
+    effective_area_time_mib_s: float
+
+
+@dataclass
+class ComparativeKdfReport:
+    algorithm: KdfAlgorithm
+    profile_name: str
+    memory_mib: float
+    mean_latency_ms: float
+    stdev_ms: float
+    p99_latency_ms: float
+    throughput_hps: float
+    area_time_cost_mib_s: float
+    concurrent_ram_per_100_req_mib: float
+    tmto_curve: List[TmtoTradeoffPoint] = field(default_factory=list)
 
 
 @dataclass
