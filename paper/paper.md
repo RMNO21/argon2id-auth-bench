@@ -70,7 +70,14 @@ At 600,000 iterations, PBKDF2-HMAC-SHA256 imposes 113.12 ms of server CPU latenc
    - **Unprotected 16-Thread Pool**: 1,420.8 ms wall time, 172.64 ms mean latency, 320.50 ms P99 latency, and up to 512.0 MiB worst-case concurrent arena footprint.
    - **MemoryBudgetAdmissionController ($B_{\max}=98304\text{ KiB}$)**: 1,061.9 ms wall time (-25.3%), 176.45 ms mean latency, 315.89 ms P99 latency, 83.0 MiB peak arena (-83.8%), 39 rate-limited, 5 shed on memory budget timeout, and 12/12 benign authentications verified.
 
+### 3.4 Adaptive Calibration & Multi-Tenant Priority Queuing (72 requests, 16 threads)
+`AdaptiveArgon2Calibrator` probes candidate `(m, t, p)` profiles directly against the host OpenSSL C backend and selects the highest $M \cdot T$ configuration within the latency SLA. On a host with 21,372.6 MiB `MemAvailable`, an SLA of $\le 45.0\text{ ms}$ selects `19 MiB, t=2, p=1` (45.87 ms median, $0.8715\text{ MiB}\cdot\text{s}$), $\le 100.0\text{ ms}$ selects `32 MiB, t=2, p=1` (80.89 ms median, $2.5884\text{ MiB}\cdot\text{s}$), and $\le 180.0\text{ ms}$ selects `64 MiB, t=2, p=1` (174.05 ms median, $11.1391\text{ MiB}\cdot\text{s}$).
+
+Under a 72-request multi-tenant contention workload (8 `CRITICAL`, 16 `STANDARD`, 48 `BULK` flooders) capped at $B_{\max}=65536\text{ KiB}$ (57.0 MiB peak arena):
+- **FIFO MemoryBudgetAdmissionController**: 3,380.2 ms wall time; `BULK` traffic consumed 39 admissions while `CRITICAL` dropped to 6/8 (75%) verified with 200.11 ms mean and 360.17 ms P99 latency.
+- **MultiTenantPriorityController** (per-tenant share 65%, aging $25.0\text{ s}^{-1}$): 2,614.0 ms wall time (-22.7%); `CRITICAL` achieved **8/8 (100%)** verified with zero shed requests, 161.50 ms mean latency (-19.3%), 323.30 ms P99 latency, and 53.54 ms mean queue wait, while `BULK` was contained to 30 admitted and 18 shed requests.
+
 ---
 
 ## 4. Conclusion
-By coupling RFC 9106 Argon2id parameter calibration and comparative RFC 7914 / RFC 8018 baseline profiling with deterministic heap-budget admission control, authentication gateways achieve strong offline TMTO resistance without exposing online workers to memory-exhaustion denial of service.
+By coupling empirical RFC 9106 Argon2id calibration and comparative RFC 7914 / RFC 8018 baseline profiling with deterministic heap-budget and priority-aware multi-tenant admission control, authentication gateways achieve strong offline TMTO resistance without exposing online workers or critical tenants to memory-exhaustion denial of service.

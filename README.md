@@ -3,7 +3,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)](https://www.python.org/)
 [![Academic: Paper Ready](https://img.shields.io/badge/Paper-IEEE_Format-orange.svg)](paper/paper.md)
-[![Build Status](https://img.shields.io/badge/Tests-9_Passing-success.svg)](tests/)
+[![Build Status](https://img.shields.io/badge/Tests-12_Passing-success.svg)](tests/)
 
 **Argon2id-AuthBench** models and mitigates the central operational tension of modern password hashing: increasing memory-hardness parameters $(m, t, p)$ per **RFC 9106** raises attacker Time-Memory Trade-Off (TMTO) cost relative to **PBKDF2-HMAC-SHA256 (RFC 8018)** and **Scrypt (RFC 7914)**, while simultaneously amplifying server-side heap exhaustion and tail-latency degradation under concurrent authentication bursts.
 
@@ -13,10 +13,11 @@
 
 - **Analytical Asymmetry & Burst Engine (`red_engine/`)**:
   - `AsymmetryAnalyzer` & `ComparativeKdfAnalyzer`: Computes area-time cost ($M \cdot T$), analytical TMTO curves across $\alpha \in \{1.0, 0.5, 0.25, 0.125\}$, and worst-case concurrent RAM footprints per 100 unthrottled requests.
-  - `AuthFloodSimulator` & `build_heterogeneous_workload`: Generates reproducible homogeneous and multi-algorithm mixed workloads combining legitimate client authentications with bursty invalid-credential floods.
+  - `AuthFloodSimulator`, `build_heterogeneous_workload`, & `build_multi_tenant_burst_workload`: Generates reproducible homogeneous, multi-algorithm, and multi-tenant (`CRITICAL`, `STANDARD`, `BULK`) contention workloads.
 - **Defensive KDF & Admission Engine (`blue_engine/`)**:
   - `Argon2idKdfEngine`, `ScryptKdfEngine`, `Pbkdf2Sha256Engine`, & `MultiKdfVerifier`: OpenSSL/cryptography C-backed derivation, canonical PHC string parsing (`$argon2id$`, `$scrypt$`, `$pbkdf2-sha256$`), dynamic Scrypt `maxmem` sizing, and constant-time verification (`hmac.compare_digest`).
   - `MemoryBudgetAdmissionController`: Thread-safe heap budget semaphore (`max_memory_budget_kib`) paired with a per-client token-bucket rate limiter that sheds flood traffic before KDF arena allocation.
+  - `AdaptiveArgon2Calibrator` & `MultiTenantPriorityController`: Empirical OpenSSL SLA calibration (`M * T` maximization within target latency) and priority-queued multi-tenant admission with anti-starvation aging and per-tenant memory share caps.
 
 ---
 
@@ -43,6 +44,16 @@
 | **Heterogeneous Multi-KDF Unprotected** | 1,420.8 ms | 172.64 ms | 320.50 ms | 512.0 MiB | 12 / 12 |
 | **Heterogeneous Multi-KDF Admission Guard** | 1,061.9 ms | 176.45 ms | 315.89 ms | 83.0 MiB | 12 / 12 |
 
+### Multi-Tenant Contention: FIFO vs. Priority Guard (72 requests, 16 threads, $B_{\max}=64\text{ MiB}$)
+| Scheduler / Tier | Admitted | Verified | Mean Latency | P99 Latency |
+| :--- | :--- | :--- | :--- | :--- |
+| **FIFO `CRITICAL`** | 6 / 8 | 6 / 8 | 200.11 ms | 360.17 ms |
+| **FIFO `STANDARD`** | 9 / 16 | 9 / 16 | 242.79 ms | 540.04 ms |
+| **FIFO `BULK` (Flood)** | 39 / 48 | 0 | 215.77 ms | 622.52 ms |
+| **Priority `CRITICAL`** | **8 / 8** | **8 / 8** | **161.50 ms** | **323.30 ms** |
+| **Priority `STANDARD`** | 9 / 16 | 9 / 16 | 364.43 ms | 572.22 ms |
+| **Priority `BULK` (Flood)** | 30 / 48 | 0 | 217.95 ms | 499.21 ms |
+
 ---
 
 ## 🚀 Quick Start
@@ -50,6 +61,7 @@
 pytest -v
 python3 benchmarks/benchmark_rfc9106_profiles.py
 python3 benchmarks/benchmark_baseline_kdfs.py
+python3 benchmarks/benchmark_adaptive_priority.py
 ```
 
 ## 📄 Documentation & Paper
