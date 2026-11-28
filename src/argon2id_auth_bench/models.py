@@ -248,3 +248,39 @@ class TierStats:
     rate_limited_requests: int = 0
     latencies_ms: List[float] = field(default_factory=list)
     wait_times_ms: List[float] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class VarianceSummary:
+    """Distribution, quantile, and 95% confidence-interval summary in ms."""
+
+    sample_count: int
+    mean_ms: float
+    stdev_ms: float
+    cv: float
+    min_ms: float
+    p25_ms: float
+    median_ms: float
+    p75_ms: float
+    iqr_ms: float
+    p95_ms: float
+    p99_ms: float
+    max_ms: float
+    ci95_low_ms: float
+    ci95_high_ms: float
+    tail_amplification_ratio: float
+
+
+@dataclass(frozen=True)
+class ConcurrencyScalingPoint:
+    """Empirical throughput, memory ceiling, and latency spread at a thread count."""
+
+    worker_threads: int
+    scheduler_mode: str
+    wall_time_ms: float
+    throughput_rps: float
+    peak_arena_mib: float
+    admitted_requests: int
+    critical_verified: int
+    critical_total: int
+    latency_summary: VarianceSummary
