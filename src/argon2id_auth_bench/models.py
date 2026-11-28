@@ -21,6 +21,12 @@ class KdfAlgorithm(str, Enum):
     PBKDF2_SHA256 = "pbkdf2-sha256"
 
 
+class TenantTier(int, Enum):
+    CRITICAL = 0
+    STANDARD = 1
+    BULK = 2
+
+
 @dataclass(frozen=True)
 class Argon2Profile:
     """
@@ -222,3 +228,23 @@ class AuthGatewayStats:
     peak_active_memory_kib: int = 0
     latencies_ms: List[float] = field(default_factory=list)
     decisions: List[AdmissionDecision] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class CalibrationResult:
+    selected_profile: Argon2Profile
+    measured_latency_ms: float
+    area_time_cost_mib_s: float
+    recommended_budget_kib: int
+    candidates_evaluated: int
+
+
+@dataclass
+class TierStats:
+    tier: TenantTier
+    total_requests: int = 0
+    admitted_requests: int = 0
+    shed_memory_requests: int = 0
+    rate_limited_requests: int = 0
+    latencies_ms: List[float] = field(default_factory=list)
+    wait_times_ms: List[float] = field(default_factory=list)
