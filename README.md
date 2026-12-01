@@ -10,9 +10,12 @@
 ---
 
 
-<p align="center">
-  <img src="assets/architecture.svg" alt="Argon2id-AuthBench Architecture" width="92%" />
-</p>
+```mermaid
+flowchart LR
+    A[Auth Flood Workload<br/>Multi-Tenant Burst] --> B[MemoryBudgetAdmissionController<br/>Heap Semaphore KiB]
+    B --> C[AdaptiveArgon2Calibrator<br/>RFC 9106 SLA Tuning]
+    C --> D[Bounded Tail Latency<br/>Zero OOM Exhaustion]
+```
 
 ## 🏗️ Dual Analytical / Defensive Architecture
 
