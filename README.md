@@ -9,6 +9,11 @@
 
 ---
 
+
+<p align="center">
+  <img src="assets/architecture.svg" alt="Argon2id-AuthBench Architecture" width="92%" />
+</p>
+
 ## 🏗️ Dual Analytical / Defensive Architecture
 
 - **Analytical Asymmetry & Variance Engine (`red_engine/`)**:
