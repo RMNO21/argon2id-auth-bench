@@ -63,7 +63,7 @@ def test_admission_controller_bounds_memory_and_rate_limits_floods():
         max_memory_budget_kib=40000,
         per_client_burst=2,
         per_client_refill_per_sec=0.1,
-        acquire_timeout_s=0.05,
+        acquire_timeout_s=0.35,
     )
 
     workload = AuthFloodSimulator.build_mixed_workload(

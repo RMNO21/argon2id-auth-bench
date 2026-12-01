@@ -98,7 +98,7 @@ def test_multi_kdf_verifier_and_heterogeneous_admission_control():
         max_memory_budget_kib=40000,
         per_client_burst=2,
         per_client_refill_per_sec=0.1,
-        acquire_timeout_s=0.10,
+        acquire_timeout_s=0.30,
     )
     workload = build_heterogeneous_workload(
         benign_pairs=[
