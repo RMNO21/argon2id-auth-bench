@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this software or cite the accompanying paper, please cite it as below."
+title: "Argon2id-AuthBench: RFC 9106 Memory-Hard KDF Tuning & Concurrent DoS-Resilient Admission Control"
+authors:
+  - alias: RMNO21
+    email: tondroraman83@gmail.com
+version: 1.0.0
+date-released: 2026-12-01
+license: Apache-2.0
+repository-code: "https://github.com/RMNO21/argon2id-auth-bench"
+url: "https://github.com/RMNO21/argon2id-auth-bench"
+keywords:
+  - Argon2id
+  - RFC 9106
+  - memory-hard KDF
+  - admission control
+  - authentication security
