@@ -79,4 +79,4 @@ python3 benchmarks/benchmark_variance_scaling.py
 - IEEE manuscript: [`paper/paper.md`](paper/paper.md) and [`paper/paper.tex`](paper/paper.tex)
 
 ## 👤 Author
-**RMNO21** (`tondroraman83@gmail.com`)
+**Raman Tondro** (`RMNO21`, `tondroraman83@gmail.com`)

@@ -3,13 +3,14 @@
 \usepackage{cite}
 \usepackage{amsmath,amssymb,amsfonts}
 \usepackage{booktabs}
+\usepackage{graphicx}
 \usepackage{url}
 
 \begin{document}
 
 \title{Bounding KDF Memory-Exhaustion DoS in RFC 9106 Argon2id Authentication Gateways}
 
-\author{\IEEEauthorblockN{RMNO21}
+\author{\IEEEauthorblockN{Raman Tondro}
 \IEEEauthorblockA{\textit{Network \& Cryptographic Systems Security} \\
 tondroraman83@gmail.com}
 }
@@ -60,6 +61,7 @@ Table~\ref{tab:variance} reports mean, Student-$t$ 95\% confidence intervals, me
 \begin{table*}[htbp]
 \caption{Single-Thread KDF Latency Distribution \& Student-$t$ 95\% Confidence Intervals (20 Trials)}
 \begin{center}
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{lcccccccc}
 \toprule
 \textbf{Profile} & \textbf{Mem (MiB)} & \textbf{Mean (ms)} & \textbf{95\% CI (ms)} & \textbf{Med (ms)} & \textbf{IQR (ms)} & \textbf{$P_{95}$ (ms)} & \textbf{$P_{99}$ (ms)} & \textbf{CV / $P_{99}/P_{50}$} \\
@@ -75,6 +77,7 @@ Argon2id (32 MiB, $p=2$) & 32.000 & 84.73 & [83.79, 85.66] & 84.35 & 2.19 & 87.7
 Argon2id (64 MiB, $p=4$) & 64.000 & 153.49 & [150.52, 156.46] & 151.45 & 9.69 & 165.81 & 167.95 & 0.041 / 1.11$\times$ \\
 \bottomrule
 \end{tabular}
+}
 \label{tab:variance}
 \end{center}
 \end{table*}
@@ -87,6 +90,7 @@ Table~\ref{tab:conc} summarizes 16-thread burst mitigation across 60-request wor
 \begin{table}[htbp]
 \caption{16-Thread Mixed Burst Workloads (60 Requests, 12 Benign)}
 \begin{center}
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{lcccc}
 \toprule
 \textbf{Workload / Mode} & \textbf{Wall (ms)} & \textbf{$P_{99}$ (ms)} & \textbf{Peak Arena} & \textbf{Benign} \\
@@ -97,6 +101,7 @@ Heterog.\ Unprotected & 1,420.8 & 320.50 & 512.0 MiB & 12/12 \\
 Heterog.\ Guard (96 MiB) & 1,061.9 & 315.89 & 83.0 MiB & 12/12 \\
 \bottomrule
 \end{tabular}
+}
 \label{tab:conc}
 \end{center}
 \end{table}
@@ -135,6 +140,7 @@ Table~\ref{tab:scaling} sweeps $w \in \{2, 4, 8, 16\}$ threads across a 64-reque
 \begin{table}[htbp]
 \caption{Priority Aging-Rate Sensitivity ($w=16$, $B_{\max}=64$~MiB)}
 \begin{center}
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{lccccc}
 \toprule
 \textbf{$\gamma_{\text{age}}$ ($\text{s}^{-1}$)} & \textbf{Wall (ms)} & \textbf{CRIT} & \textbf{CRIT $P_{99}$} & \textbf{STD} & \textbf{BULK Adm/Shed} \\
@@ -145,6 +151,7 @@ Table~\ref{tab:scaling} sweeps $w \in \{2, 4, 8, 16\}$ threads across a 64-reque
 50.0 & 2,605.8 & 7/8 & 532.0 ms & 11/16 & 27 / 13 \\
 \bottomrule
 \end{tabular}
+}
 \label{tab:aging}
 \end{center}
 \end{table}

@@ -1,6 +1,6 @@
 # Bounding KDF Memory-Exhaustion DoS in RFC 9106 Argon2id Authentication Gateways
 
-**Author**: RMNO21 (`tondroraman83@gmail.com`)  
+**Author**: Raman Tondro (RMNO21) (`tondroraman83@gmail.com`)  
 **Target Submission**: IEEE Transactions on Information Forensics and Security / ACM CCS Workshop  
 
 ---
