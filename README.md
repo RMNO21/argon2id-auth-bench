@@ -4,6 +4,7 @@
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)](https://www.python.org/)
 [![Academic: Paper Ready](https://img.shields.io/badge/Paper-IEEE_Format-orange.svg)](paper/paper.md)
 [![Build Status](https://img.shields.io/badge/Tests-14_Passing-success.svg)](tests/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25127363.svg)](https://doi.org/10.5281/zenodo.25127363)
 
 **Argon2id-AuthBench** models and mitigates the central operational tension of modern password hashing: increasing memory-hardness parameters $(m, t, p)$ per **RFC 9106** raises attacker Time-Memory Trade-Off (TMTO) cost relative to **PBKDF2-HMAC-SHA256 (RFC 8018)** and **Scrypt (RFC 7914)**, while simultaneously amplifying server-side heap exhaustion and tail-latency variance under concurrent authentication bursts.
 
