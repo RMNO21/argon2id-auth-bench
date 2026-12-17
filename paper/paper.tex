@@ -2,9 +2,15 @@
 \IEEEoverridecommandlockouts
 \usepackage{cite}
 \usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
 \usepackage{booktabs}
 \usepackage{graphicx}
 \usepackage{url}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
 
 \begin{document}
 
@@ -18,45 +24,374 @@ tondroraman83@gmail.com}
 \maketitle
 
 \begin{abstract}
-Memory-hard password hashing via Argon2id (RFC 9106) increases offline time-memory trade-off (TMTO) resistance but introduces an asymmetric online denial-of-service (DoS) vector: each verification burst forces the server to allocate tens of megabytes of transient heap state. We present \textbf{Argon2id-AuthBench}, an empirical measurement and concurrency-control framework comparing RFC 9106 Argon2id against PBKDF2-HMAC-SHA256 (RFC 8018) and Scrypt (RFC 7914). On a 16-core Intel Core Ultra 9 285H Linux host (Python 3.14.4, OpenSSL C backends), 20-trial sweeps confirm that OWASP Argon2id (19~MiB, $t=2, p=1$) verifies in 31.37~ms mean latency (95\% CI $[31.00, 31.73]$~ms) versus 113.49~ms for 600,000-iteration PBKDF2 while delivering four orders of magnitude higher area-time cost ($0.5845$~MiB$\cdot$s vs.\ $0.0001$~MiB$\cdot$s). Pairing a global heap semaphore ($B_{\max}$) with per-client token buckets reduces peak concurrent KDF memory by 75.0\% on homogeneous 19~MiB bursts (304.0~MiB to 76.0~MiB) and by 83.8\% on heterogeneous multi-KDF bursts (512.0~MiB worst-case to 83.0~MiB), preserving 12/12 benign logins. Across a 64-request multi-tenant contention sweep at $B_{\max}=64$~MiB ($w=16$ threads), \texttt{MultiTenantPriorityController} caps peak arenas at 57.0~MiB, lowers $P_{99}$ tail latency by 52.3\% (1,167.92~ms to 556.63~ms), and preserves 8/8 \texttt{CRITICAL} verifications.
+Memory-hard password hashing via Argon2id (RFC~9106) increases offline time-memory trade-off (TMTO) resistance against GPU and ASIC brute-force cracking, yet it introduces an asymmetric online denial-of-service (DoS) vector: each concurrent verification forces the authentication server to allocate tens of megabytes of transient heap state. We present \textbf{Argon2id-AuthBench}, an empirical measurement, analytical cost-asymmetry, and concurrency-control framework comparing RFC~9106 Argon2id against PBKDF2-HMAC-SHA256 (RFC~8018) and Scrypt (RFC~7914). On a 16-core Intel Core Ultra~9 285H Linux host running Python~3.14.4 with OpenSSL C cryptographic backends, 20-trial sweeps confirm that OWASP Argon2id (19~MiB, $t=2, p=1$) verifies in 31.37~ms mean latency (95\% CI $[31.00, 31.73]$~ms) versus 113.49~ms for 600,000-iteration PBKDF2 while delivering four orders of magnitude higher area-time cost ($0.5845$~MiB$\cdot$s vs.\ $0.0001$~MiB$\cdot$s). Pairing a global heap-budget semaphore ($B_{\max}$) with per-client token buckets reduces peak concurrent KDF arena allocation by 75.0\% on homogeneous 19~MiB bursts (304.0~MiB to 76.0~MiB) and by 83.8\% on heterogeneous multi-KDF bursts (512.0~MiB worst-case to 83.0~MiB), preserving 12/12 legitimate logins. Across a 64-request multi-tenant contention sweep at $B_{\max}=64$~MiB ($w=16$ threads), priority-aged admission caps peak arenas at 57.0~MiB, lowers $P_{99}$ tail latency by 52.3\% (1,167.92~ms to 556.63~ms), raises throughput to 23.48~req/s, and preserves 8/8 \texttt{CRITICAL} authentications.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Argon2id, RFC 9106, Scrypt, PBKDF2, Memory-Hard KDF, Denial of Service, Admission Control, Priority Queuing.
+Argon2id, RFC~9106, Scrypt, PBKDF2, Memory-Hard KDF, Denial of Service, Admission Control, Priority Queuing, Tail Latency.
 \end{IEEEkeywords}
 
 \section{Introduction}
-Authentication endpoints face competing security pressures. Offline adversaries crack leaked hashes on GPUs and ASICs, whereas online adversaries flood login gateways with invalid attempts to exhaust server memory. Legacy PBKDF2-HMAC-SHA256 (RFC 8018) runs inside less than 1~KiB of stack state and maps directly onto parallel GPU pipelines~\cite{moriarty2017pkcs5}. Scrypt (RFC 7914) introduced sequential ROMix tables~\cite{percival2009stronger,percival2016scrypt}, though single-pass ROMix exhibits higher server latency per megabyte than multi-pass Argon2id and hits OpenSSL's 32~MiB default \texttt{maxmem} limit unless overridden. RFC 9106 Argon2id combines data-independent addressing (Argon2i) against cache-timing side channels with data-dependent addressing (Argon2d) to maximize TMTO recomputation cost~\cite{biryukov2016argon2,biryukov2021argon2,alwen2016depth}.
+Online authentication gateways sit at an operational fault line between two opposing adversarial pressures. On one side, offline adversaries who obtain leaked credential databases deploy massively parallel GPU clusters, FPGAs, and custom ASICs to test billions of candidate passwords~\cite{bonneau2012science,florencio2007large,durmuth2012evaluation,blocki2018economics}. On the other side, online adversaries exploit the server's defensive cryptographic cost by flooding public login endpoints with invalid password attempts to exhaust CPU cycles and transient heap memory.
 
-Unbounded worker pools turn memory-hardness into an availability hazard. At $m=65536$~KiB (64~MiB), 100 concurrent verifications demand 6,400~MiB of active heap arenas~\cite{owasp2024password}. Even at 19~MiB, 16 worker threads allocate 304~MiB simultaneously and experience severe cache-bandwidth saturation. We address this gap with \textbf{Argon2id-AuthBench}, integrating analytical TMTO modeling, empirical OpenSSL calibration, and priority-aware heap-budget admission control.
+For nearly two decades, production web services relied on PBKDF2-HMAC-SHA256 (RFC~8018~\cite{moriarty2017pkcs5} and NIST~SP~800-132~\cite{turan2010nist800132}), following earlier adaptive CPU-bound designs such as bcrypt~\cite{provos1999future}. Because HMAC-SHA256 executes within less than 1~KiB of working state, PBKDF2 maps cleanly onto thousands of SIMD arithmetic units with minimal memory-bandwidth penalty. Scrypt (RFC~7914~\cite{percival2009stronger,percival2016scrypt}) introduced sequential memory-hardness via a large ROMix lookup table, raising hardware area-time costs. However, single-pass ROMix incurs higher verification latency per megabyte than multi-pass Argon2id, and OpenSSL's \texttt{EVP\_PBE\_scrypt} primitive enforces a 32~MiB default \texttt{maxmem} ceiling unless callers override it explicitly. Following the Password Hashing Competition (PHC), RFC~9106 standardized Argon2id~\cite{biryukov2016argon2,biryukov2021argon2}, combining data-independent addressing (Argon2i) in the first half-pass against cache-timing side channels~\cite{percival2005cache} with data-dependent addressing (Argon2d) across subsequent blocks to punish TMTO cracking~\cite{biryukov2015tradeoff,alwen2016depth}.
 
-\section{Threat Model \& Analytical Cost-Asymmetry}
-We model two adversaries: (i) an offline cracker restricting per-instance SRAM/HBM to fraction $\alpha \in (0, 1]$ of $M$, and (ii) an online flooder targeting memory-heavy PHC digests or noisy-neighbor \texttt{BULK} tenant queues to trigger OOM kills or starve \texttt{CRITICAL} authentications.
+Increasing memory-hardness parameters $(m, t, p)$ creates an immediate online availability hazard. At $m = 65536$~KiB (64~MiB)~\cite{owasp2024password}, 100 concurrent unthrottled verification threads demand 6,400~MiB of active heap arenas. Even at the OWASP minimum interactive profile of 19~MiB ($t=2, p=1$), 16 simultaneous worker threads allocate 304.0~MiB solely for KDF scratchpads and trigger severe L3 cache-bandwidth saturation, causing $P_{99}$ tail latency to exceed 1.1~s~\cite{dean2013tail}. Most web frameworks treat password verification as an opaque synchronous call inside an unbounded thread or coroutine pool, leaving gateways exposed to low-bandwidth out-of-memory (OOM) crashes and noisy-neighbor starvation across tenant classes.
 
-For single-thread latency $T_d$ (s) and memory $M$ (MiB), area-time cost is $C_{\text{AT}} = M \cdot T_d$. Under arrival rate $\lambda$, unthrottled heap demand follows Little's Law:
+We address this tension with \textbf{Argon2id-AuthBench}, an integrated analytical, calibration, and admission-control framework. This paper makes four concrete contributions:
+\begin{enumerate}
+    \item \textbf{Formal Cost-Asymmetry \& Amplification Model:} We unify offline TMTO degradation across retained memory fractions $\alpha \in (0, 1]$ with Little's Law~\cite{little1961proof} online heap amplification ($M_{\text{concurrent}} = \lambda T_d M$), quantifying the exact operational coupling between offline cracking resistance and online OOM risk.
+    \item \textbf{Bounded-Heap, Priority-Aged Admission Control:} We design a pre-allocation admission pipeline that parses canonical PHC headers prior to KDF execution, sheds per-client floods via token buckets in microseconds, enforces a strict global heap invariant $\sum m_i \le B_{\max}$, and schedules multi-tenant tiers (\texttt{CRITICAL}, \texttt{STANDARD}, \texttt{BULK}) with per-tenant share caps and linear anti-starvation aging without priority-inversion races.
+    \item \textbf{Empirical Host Calibration \& OpenSSL Integration:} We implement an automated SLA calibrator that probes Linux \texttt{MemAvailable} and OpenSSL C latency across candidate $(m, t, p)$ tuples to maximize area-time cost $M \cdot T_d$, while handling OpenSSL's GIL release and dynamic Scrypt \texttt{maxmem} sizing.
+    \item \textbf{Comprehensive Root-Cause Evaluation:} Across 20-trial single-thread variance sweeps, 16-thread homogeneous and heterogeneous burst workloads, thread-scaling sweeps ($w \in \{2, 4, 8, 16\}$), and aging-rate sensitivity experiments, we explain the microarchitectural and queuing causes behind observed latency dispersion, cache saturation, and tail-latency suppression.
+\end{enumerate}
+
+\section{Background \& Formal Threat Model}
+
+\subsection{Memory-Hard Key Derivation Functions}
+Modern password-based key derivation functions (KDFs) stretch low-entropy user secrets into high-entropy cryptographic keys or verification tags~\cite{grassi2017nist80063b}. Three standardized families dominate production deployments:
+\begin{itemize}
+    \item \textbf{PBKDF2-HMAC-SHA256 (RFC~8018):} Iterates a pseudorandom function $c$ times over salt and password. Its working memory stays below 1~KiB, making it immune to server heap exhaustion but vulnerable to parallel GPU/ASIC brute-force arrays~\cite{durmuth2012evaluation}.
+    \item \textbf{Scrypt (RFC~7914):} Generates a sequential pseudo-random array $V$ of $N$ blocks, each of size $128 \cdot r$ bytes, followed by $N$ data-dependent lookups (ROMix) across $p$ parallel lanes. Total working memory is approximately $128 N r + 128 r p$ bytes.
+    \item \textbf{Argon2id (RFC~9106):} Operates over a $m$-KiB matrix partitioned into $p$ lanes and $4$ slices across $t$ passes using the BLAKE2b compression function~\cite{saarinen2015blake2}. The first two slices of pass~0 use data-independent indexing (Argon2i) to prevent cache-timing leakage; all subsequent slices use data-dependent indexing (Argon2d) to maximize TMTO penalties.
+\end{itemize}
+
+\subsection{Dual Adversary Model}
+We consider a single authentication gateway host serving heterogeneous PHC-encoded credentials under two distinct adversaries:
+\begin{enumerate}
+    \item \textbf{Offline TMTO Adversary ($\mathcal{A}_{\text{off}}$):} Possesses leaked PHC digests and attempts to evaluate candidate passwords on memory-constrained hardware (e.g., GPU SRAM/HBM or custom ASIC dies). For a profile requiring memory $M$, $\mathcal{A}_{\text{off}}$ restricts per-instance memory to $M_{\text{att}} = \alpha M$ for $\alpha \in (0, 1]$ and recomputes missing blocks on demand.
+    \item \textbf{Online Heap-Exhaustion Adversary ($\mathcal{A}_{\text{on}}$):} Controls distributed unprivileged client addresses or noisy-neighbor \texttt{BULK} tenant identities. $\mathcal{A}_{\text{on}}$ submits concurrent bursts of invalid login attempts targeting memory-heavy PHC digests (e.g., 19~MiB Argon2id or 32~MiB Scrypt) to drive concurrent heap demand past physical RAM, trigger kernel OOM kills, or starve \texttt{CRITICAL} interactive logins via head-of-line blocking.
+\end{enumerate}
+We assume $\mathcal{A}_{\text{on}}$ cannot forge valid credentials or compromise the gateway OS kernel, and that the gateway must parse untrusted PHC strings safely before allocating KDF state.
+
+\subsection{Analytical Cost-Asymmetry \& Little's Law Amplification}
+Let $T_d$ denote single-thread verification latency in seconds and $M$ denote active KDF memory footprint in MiB. The defender's single-invocation area-time cost is:
+\begin{equation}
+C_{\text{AT}} = M \cdot T_d \quad [\text{MiB}\cdot\text{s}]
+\end{equation}
+Under arrival rate $\lambda$ (requests/s) without admission control, expected concurrent KDF heap occupancy follows Little's Law~\cite{little1961proof}:
 \begin{equation}
 M_{\text{concurrent}} = \lambda \cdot T_d \cdot M
+\label{eq:littles_law}
 \end{equation}
-Under memory reduction factor $\alpha$, effective attacker area-time cost $C_{\text{att}}(\alpha) = (\alpha M) \cdot \tau(\alpha) T_d$ diverges by KDF structure: PBKDF2 retains $\tau(\alpha)=1.0$ at $M \approx 0.001$~MiB; Scrypt ROMix incurs $\tau(\alpha) \approx 0.5 + 0.5/\alpha$~\cite{percival2009stronger}; and multi-pass Argon2id ($t \ge 2$) induces super-linear recomputation scaling as $\tau(\alpha) \approx (1/\alpha)^2$~\cite{biryukov2016argon2}.
+Equation~\eqref{eq:littles_law} exposes a fundamental coupling: raising $M$ to deter $\mathcal{A}_{\text{off}}$ increases $M_{\text{concurrent}}$ linearly at fixed $\lambda$, while simultaneously lengthening $T_d$ and producing a super-linear surge in transient heap pressure during arrival bursts.
 
-\section{System Architecture \& Admission Invariants}
-\texttt{MultiKdfVerifier} inspects canonical PHC headers (\texttt{\$argon2id\$}, \texttt{\$scrypt\$}, \texttt{\$pbkdf2-sha256\$}), extracts exact per-request memory $m_i$ (KiB), overrides OpenSSL's 32~MiB Scrypt \texttt{maxmem} ceiling when needed, and verifies digests in constant time via \texttt{hmac.compare\_digest}.
+When $\mathcal{A}_{\text{off}}$ restricts per-instance memory to $\alpha M$, the recomputation time multiplier $\tau(\alpha)$ and effective attacker area-time cost:
+\begin{equation}
+C_{\text{att}}(\alpha) = (\alpha M) \cdot \big(\tau(\alpha) \cdot T_d\big)
+\end{equation}
+diverge sharply by KDF structure:
+\begin{itemize}
+    \item \textbf{PBKDF2:} Working state fits in $M \approx 0.001$~MiB, so $\tau(\alpha) = 1.0$ and $C_{\text{att}}(\alpha) \approx 0$.
+    \item \textbf{Scrypt:} Retaining fraction $\alpha$ of the ROMix table $V$ incurs expected recomputation multiplier $\tau(\alpha) \approx 0.5 + 0.5/\alpha$~\cite{percival2009stronger}, keeping $C_{\text{att}}(\alpha)$ constant in asymptotic order as $\alpha \to 0$.
+    \item \textbf{Argon2id:} Multi-pass data-dependent indexing ($t \ge 2$) induces super-linear recomputation penalties scaling as $\tau(\alpha) \approx (1/\alpha)^{\beta}$, where $\beta = 2.0$ for $t \ge 2$ and $\beta = 1.5$ for $t = 1$~\cite{biryukov2016argon2}. Consequently, $C_{\text{att}}(\alpha)$ grows as $(1/\alpha)^{\beta - 1}$ when $\mathcal{A}_{\text{off}}$ reduces memory.
+\end{itemize}
 
-Prior to KDF allocation, \texttt{MemoryBudgetAdmissionController} applies per-client token buckets $(b, r)$ to reject flood traffic in microseconds and enforces the global heap ceiling $B_{\max}$:
+\section{Related Work}
+Research on password hashing and server overload control has largely evolved along separate tracks: cryptographic memory-hardness theory on one side, and systems-level admission control on the other. Table~\ref{tab:related} synthesizes the key designs across both domains and positions our framework.
+
+\begin{table*}[htbp]
+\caption{Comparison of Password-Hashing Functions and Overload Admission Mechanisms}
+\begin{center}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llllll}
+\toprule
+\textbf{System / Primitive} & \textbf{Domain} & \textbf{Memory Footprint} & \textbf{TMTO / DoS Defense} & \textbf{Side-Channel Posture} & \textbf{Online Heap Bounding} \\
+\midrule
+PBKDF2-HMAC-SHA256~\cite{moriarty2017pkcs5} & KDF (RFC~8018) & $<1$~KiB & CPU-bound only & Constant-time & N/A (negligible RAM) \\
+bcrypt~\cite{provos1999future} & KDF (Eksblowfish) & $\approx 4$~KiB & Cache-resident CPU & Key-dependent S-box & N/A (negligible RAM) \\
+Scrypt~\cite{percival2009stronger,percival2016scrypt} & KDF (RFC~7914) & $128Nr$ bytes & Sequential ROMix & Data-dependent $V$ lookup & Unbounded in std pools \\
+Balloon Hashing~\cite{boneh2016balloon} & MHF (ASIACRYPT'16) & Tunable ($n$ blocks) & Provable sequential CMC & Data-independent access & Unbounded in std pools \\
+Catena~\cite{forler2014catena} & MHF (PHC) & Tunable ($2^g$ blocks) & Bit-reversal / butterfly & Data-independent access & Unbounded in std pools \\
+Lyra2~\cite{simplicio2015lyra2} & MHF (PHC Finalist) & Tunable matrix & Sponge-based sequential & Mixed access & Unbounded in std pools \\
+yescrypt~\cite{peslyak2015yescrypt} & MHF (PHC) & Tunable + optional ROM & Hardened scrypt + ROM & Data-dependent & Unbounded in std pools \\
+Argon2i / Argon2d~\cite{biryukov2016argon2} & MHF (PHC) & $m$ KiB & Data-indep. / Data-dep. & Resistant (2i) / Leaky (2d) & Unbounded in std pools \\
+Argon2id~\cite{biryukov2021argon2} & KDF (RFC~9106) & $m$ KiB & Hybrid ($2i$ then $2d$) & Balanced (first half-pass $2i$) & Unbounded in std pools \\
+\midrule
+Client Puzzles~\cite{juels1999client} & Network DoS & Stateless / low & Shifts CPU work to client & N/A & Connection-level only \\
+SEDA~\cite{welsh2001seda} & Service Overload & Stage queues & Dynamic load shedding & N/A & Thread/queue, not KDF KiB \\
+SBAC~\cite{cherkasova2002session} & Web Admission & Session state & Rejects new sessions & N/A & CPU-utilization based \\
+Fair Queueing~\cite{demers1989analysis} & Packet Scheduling & Per-flow buffers & Isolates greedy flows & N/A & Link bandwidth, not heap \\
+\textbf{Argon2id-AuthBench} & \textbf{KDF + Admission} & \textbf{Strict $\sum m_i \le B_{\max}$} & \textbf{Token bucket + heap cap} & \textbf{PHC $2i/2d$ + const-time} & \textbf{Yes (per-tier aged KiB)} \\
+\bottomrule
+\end{tabular}
+}
+\label{tab:related}
+\end{center}
+\end{table*}
+
+\subsection{Memory-Hard Functions and Hardware Lower Bounds}
+Following Percival's Scrypt~\cite{percival2009stronger}, the Password Hashing Competition spurred designs that formalize resistance against parallel ASICs. Alwen and Serbinenko~\cite{alwen2015high} introduced Cumulative Memory Complexity (CMC) via parallel DAG pebbling to capture amortized area-time costs. Subsequent work analyzed data-independent MHFs (iMHFs) such as Catena~\cite{forler2014catena} and Argon2i, showing tighter pebbling attacks~\cite{alwen2016efficiently,biryukov2015tradeoff} and motivating depth-robust graph constructions~\cite{alwen2016depth}, sustained space complexity~\cite{alwen2018sustained}, and bandwidth-hard reductions~\cite{blocki2018bandwidth}. Balloon Hashing~\cite{boneh2016balloon} achieved provable sequential space-time bounds using data-independent random sandwich graphs, while Lyra2~\cite{simplicio2015lyra2} and yescrypt~\cite{peslyak2015yescrypt} explored sponge-based and ROM-assisted hardening. Alwen and Tackmann~\cite{alwen2017moderately} unified moderately hard functions under composable definitions. None of these cryptographic primitives, however, bound the server's concurrent heap occupancy when an online adversary floods a verification endpoint.
+
+\subsection{Overload Control, Fair Queuing, and Tail Latency}
+In systems engineering, Mogul and Ramakrishnan~\cite{mogul1997eliminating} identified receive livelock under interrupt floods, demonstrating that early drop and explicit scheduling are required to preserve forward progress. SEDA~\cite{welsh2001seda} decomposed services into staged event-driven pipelines with adaptive load shedding, and Cherkasova and Phaal~\cite{cherkasova2002session} introduced Session-Based Admission Control (SBAC) to prevent overloaded web servers from thrashing on incomplete transactions. Token buckets~\cite{turner1986new} and Fair Queueing~\cite{demers1989analysis} isolate greedy network sources, while Dean and Barroso~\cite{dean2013tail} highlighted how shared resource contention amplifies $P_{99}$ tail latency. Client puzzles~\cite{juels1999client} mitigate connection depletion by shifting CPU work to clients, but cannot replace server-side password verification against stored PHC digests. Argon2id-AuthBench bridges this gap by applying exact per-request KiB memory accounting, token-bucket pre-filtering, and priority-aged scheduling directly at the KDF admission boundary.
+
+\section{System \& Protocol Design}
+
+\subsection{Architecture Overview}
+Figure~\ref{fig:arch} illustrates the end-to-end admission and verification pipeline. Every incoming authentication request carries a client identifier, tenant tier, candidate password, and canonical PHC-encoded digest. Before any cryptographic primitive allocates heap memory, the request traverses four stages: (1) stateless PHC header inspection to extract exact memory demand $m_i$ (KiB), (2) per-client token-bucket rate limiting, (3) global and per-tenant heap-budget admission or priority-aged queuing, and (4) constant-time OpenSSL C derivation and digest comparison.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.55cm and 0.6cm,
+    box/.style={rectangle, draw=black, rounded corners=2pt, minimum height=0.85cm, minimum width=2.2cm, align=center, font=\footnotesize, fill=blue!5},
+    gate/.style={diamond, draw=black, aspect=2.1, inner sep=1pt, align=center, font=\scriptsize, fill=orange!10},
+    drop/.style={rectangle, draw=red!70!black, rounded corners=2pt, minimum height=0.65cm, minimum width=1.6cm, align=center, font=\scriptsize, fill=red!8},
+    ok/.style={rectangle, draw=green!50!black, rounded corners=2pt, minimum height=0.75cm, minimum width=2.1cm, align=center, font=\footnotesize, fill=green!8},
+    arr/.style={-{Stealth[length=2.2mm]}, thick}
+]
+\node[box] (req) {Incoming Request\\(Client, Tier, PHC)};
+\node[box, below=of req] (parse) {PHC Header Parser\\Extract $m_i$ (KiB)};
+\node[gate, below=of parse] (tb) {Token Bucket\\$T_c \ge 1$?};
+\node[drop, right=0.85cm of tb] (rl) {\texttt{RATE\_LIMITED}\\(0 KiB Heap)};
+\node[gate, below=of tb] (mem) {Budget Check\\$A + m_i \le B_{\max}$\\\& Tenant $\le \sigma B_{\max}$?};
+\node[box, right=0.85cm of mem] (pq) {Priority Min-Heap\\$S(r,t) = 100\tau_r - \gamma_{\text{age}}\Delta t$};
+\node[drop, below=of pq] (shed) {\texttt{SHED\_BUDGET}\\(Timeout)};
+\node[ok, below=of mem] (kdf) {OpenSSL C KDF\\(GIL Released)\\+ Const-Time Eq};
+
+\draw[arr] (req) -- (parse);
+\draw[arr] (parse) -- (tb);
+\draw[arr] (tb) -- node[above, font=\scriptsize] {No} (rl);
+\draw[arr] (tb) -- node[left, font=\scriptsize] {Yes} (mem);
+\draw[arr] (mem) -- node[above, font=\scriptsize] {No} (pq);
+\draw[arr] (pq) -- node[right, font=\scriptsize] {Expire} (shed);
+\draw[arr] (pq) |- node[near start, above, font=\scriptsize] {Wake \& Reserve} (kdf);
+\draw[arr] (mem) -- node[left, font=\scriptsize] {Yes} (kdf);
+\end{tikzpicture}
+}
+\caption{Pre-allocation admission-control pipeline. Requests are parsed for exact KiB demand, filtered by per-client token buckets, and bounded by global and per-tenant heap invariants prior to OpenSSL C execution.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{PHC Parsing and Heterogeneous Dispatch}
+Production authentication systems frequently migrate users incrementally from legacy PBKDF2 or Scrypt to Argon2id. The heterogeneous verifier inspects canonical PHC strings:
+\begin{itemize}
+    \item \texttt{\$argon2id\$v=19\$m=<kib>,t=<iters>,p=<lanes>\$...}: extracts $m_i = m$ KiB directly.
+    \item \texttt{\$scrypt\$ln=<log2N>,r=<r>,p=<p>\$...}: computes $m_i = \lfloor (128 \cdot 2^{\text{ln}} \cdot r + 128 \cdot r \cdot p) / 1024 \rfloor$ KiB and raises OpenSSL's \texttt{maxmem} ceiling to $\max(32~\text{MiB}, 128 N r + 128 r p + 4~\text{MiB})$ so 64~MiB Scrypt profiles execute without error.
+    \item \texttt{\$pbkdf2-sha256\$i=<iters>\$...}: assigns $m_i = 1$~KiB.
+\end{itemize}
+All tag comparisons execute in constant time via \texttt{hmac.compare\_digest}.
+
+\subsection{Token-Bucket Pre-Filtering and Global Heap Invariant}
+Before entering the heap-budget queue, each client key $c$ is checked against a token bucket $(b, r)$ with burst capacity $b$ and refill rate $r$ tokens/s. At monotonic timestamp $t$, available tokens update as:
+\begin{equation}
+T_c(t) = \min\big(b,\; T_c(t_{\text{last}}) + (t - t_{\text{last}}) \cdot r\big)
+\end{equation}
+If $T_c(t) < 1$, the request is rejected immediately as \texttt{RATE\_LIMITED} with zero KDF arena allocation. Otherwise, $T_c \leftarrow T_c - 1$ and the request proceeds to heap admission.
+
+Let $\mathcal{A}(t)$ denote the set of active KDF derivations at instant $t$ and $B_{\max}$ denote the global heap ceiling in KiB. The controller enforces the strict invariant:
 \begin{equation}
 \sum_{i \in \mathcal{A}(t)} m_i \le B_{\max}
+\label{eq:global_cap}
 \end{equation}
-where $\mathcal{A}(t)$ denotes active OpenSSL derivations at instant $t$. \texttt{MultiTenantPriorityController} extends this guard across \texttt{CRITICAL} ($\tau=0$), \texttt{STANDARD} ($\tau=1$), and \texttt{BULK} ($\tau=2$) tiers, capping any single tenant to $\max(m_i, \lfloor \sigma B_{\max} \rfloor)$ KiB and ordering queued waiters with linear aging $\gamma_{\text{age}}$ ($\text{s}^{-1}$):
+For single-tier FIFO admission, a waiter blocks on a condition variable until $A(t) + m_i \le B_{\max}$ or its acquisition timeout $\Delta_{\text{to}}$ expires, in which case it returns \texttt{SHED\_MEMORY\_BUDGET}.
+
+\subsection{Multi-Tenant Priority Scheduling with Aging}
+In multi-tenant gateways, FIFO queuing allows \texttt{BULK} flooders to fill the wait queue and starve \texttt{CRITICAL} logins. We partition tenants into three tiers: \texttt{CRITICAL} ($\tau=0$), \texttt{STANDARD} ($\tau=1$), and \texttt{BULK} ($\tau=2$). To prevent any single tenant from monopolizing all active memory slots, we enforce a per-tenant share cap $\sigma \in [0.1, 1.0]$:
+\begin{equation}
+\sum_{i \in \mathcal{A}_u(t)} m_i + m_{\text{req}} \le \max\big(m_{\text{req}},\; \lfloor \sigma B_{\max} \rfloor\big)
+\label{eq:tenant_cap}
+\end{equation}
+where $\mathcal{A}_u(t)$ is the active set for tenant $u$. Notice the $\max(m_{\text{req}}, \cdot)$ floor guarantees that a single legitimate request whose memory footprint exceeds $\lfloor \sigma B_{\max} \rfloor$ is never permanently deadlocked.
+
+Queued requests wait in a min-heap ordered by an aged priority score (lower score implies higher priority):
 \begin{equation}
 S(r, t) = 100 \cdot \tau_r - \gamma_{\text{age}} \cdot (t - t_{\text{enqueue}})
+\label{eq:aging}
 \end{equation}
-Releasing workers transfer budget directly to the highest-priority eligible waiter under the lock to prevent admission races. Meanwhile, \texttt{AdaptiveArgon2Calibrator} probes Linux \texttt{MemAvailable} and OpenSSL latency to select the maximum-$C_{\text{AT}}$ profile within a target SLA.
+where $\gamma_{\text{age}} \ge 0$ ($\text{s}^{-1}$) controls how rapidly waiting requests gain priority. Figure~\ref{fig:queue} depicts the waiter state transitions and direct budget handoff. Crucially, when an active worker finishes its KDF derivation and releases $m_{\text{done}}$ KiB, it re-scores all non-cancelled waiters under the mutex, reserves memory directly for the highest-priority eligible waiter, and signals that waiter's private event. Direct reservation under the lock eliminates priority-inversion races against newly arriving \texttt{BULK} threads. Algorithm~\ref{alg:priority} formalizes this admission and handoff protocol.
 
-\section{Empirical Evaluation \& Variance Analysis}
-All benchmarks ran on Linux kernel \texttt{7.0.0-43-generic} (\texttt{x86\_64}), 16-core Intel Core Ultra 9 285H (1 thread/core, 21,372.6~MiB \texttt{MemAvailable}), Python 3.14.4, and \texttt{cryptography} 46.0.5.
+\begin{figure}[htbp]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.8cm and 1.1cm,
+    state/.style={rectangle, draw=black, rounded corners=4pt, minimum height=0.8cm, minimum width=2.3cm, align=center, font=\footnotesize, fill=blue!6},
+    crit/.style={rectangle, draw=green!50!black, rounded corners=4pt, minimum height=0.8cm, minimum width=2.3cm, align=center, font=\footnotesize, fill=green!8},
+    warn/.style={rectangle, draw=red!60!black, rounded corners=4pt, minimum height=0.8cm, minimum width=2.1cm, align=center, font=\footnotesize, fill=red!8},
+    arr/.style={-{Stealth[length=2.2mm]}, thick}
+]
+\node[state] (enq) {Enqueued Waiter\\$S = 100\tau_r - \gamma_{\text{age}}\Delta t$};
+\node[state, right=1.4cm of enq] (res) {Re-Scored on\\Worker Release};
+\node[crit, below=0.9cm of res] (act) {Active KDF\\(Budget Reserved\\Under Mutex)};
+\node[warn, below=0.9cm of enq] (can) {Cancelled / Shed\\($\Delta t > \Delta_{\text{to}}$)};
+
+\draw[arr] (enq) -- node[above, font=\scriptsize] {Worker Finishes} (res);
+\draw[arr] (res) -- node[right, font=\scriptsize] {Eligible \& Top} (act);
+\draw[arr] (res) to[bend left=22] node[below, font=\scriptsize] {Deferred} (enq);
+\draw[arr] (enq) -- node[left, font=\scriptsize] {Timeout} (can);
+\end{tikzpicture}
+}
+\caption{Priority-queue state transitions and anti-starvation aging flow. Releasing workers re-score waiters under the mutex and reserve heap budget before signaling, preventing newly arriving threads from racing ahead.}
+\label{fig:queue}
+\end{figure}
+
+\begin{algorithm}[htbp]
+\caption{Priority-Aged Heap Admission and Direct Handoff}
+\label{alg:priority}
+\begin{algorithmic}[1]
+\Require Request $r$ (tenant $u$, client $c$, tier $\tau_r$, hash $h$), ceiling $B_{\max}$, share $\sigma$, aging $\gamma_{\text{age}}$, timeout $\Delta_{\text{to}}$
+\State $m \gets \textsc{ExtractPhcMemoryKiB}(h)$
+\State \textbf{lock} $\mu$
+\If{\textbf{not} $\textsc{AllowTokenBucket}(u, c, t_{\text{now}})$}
+    \State \textbf{unlock} $\mu$; \Return \texttt{RATE\_LIMITED}
+\EndIf
+\If{$\mathcal{Q} = \emptyset$ \textbf{and} $\textsc{CanAdmit}(u, m, B_{\max}, \sigma)$}
+    \State $A \gets A + m$; $A_u \gets A_u + m$; $admitted \gets \text{true}$
+\Else
+    \State $w \gets \textsc{NewWaiter}(100\tau_r, u, m, t_{\text{now}})$
+    \State $\textsc{HeapPush}(\mathcal{Q}, w)$; $admitted \gets \text{false}$
+\EndIf
+\State \textbf{unlock} $\mu$
+\If{\textbf{not} $admitted$}
+    \State $woke \gets \textsc{WaitEvent}(w.\text{event}, \Delta_{\text{to}})$
+    \If{\textbf{not} $woke$ \textbf{and not} $w.\text{event}.\text{isSet}()$}
+        \State \textbf{lock} $\mu$; $w.\text{cancelled} \gets \text{true}$; \textbf{unlock} $\mu$
+        \State \Return \texttt{SHED\_MEMORY\_BUDGET}
+    \EndIf
+\EndIf
+\State $ok \gets \textsc{VerifyOpenSSLConstantTime}(r.\text{password}, h)$
+\State \textbf{lock} $\mu$
+\State $A \gets A - m$; $A_u \gets A_u - m$
+\State $\textsc{ReScoreAndWakeEligible}(\mathcal{Q}, t_{\text{now}}, \gamma_{\text{age}}, B_{\max}, \sigma)$
+\State \textbf{unlock} $\mu$
+\State \Return (\texttt{ADMITTED}, $ok$)
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Adaptive Parameter Calibration}
+To eliminate guesswork when provisioning $(m, t, p)$ on heterogeneous servers, the adaptive calibrator reads Linux \texttt{MemAvailable} from \texttt{/proc/meminfo} and benchmarks candidate Argon2id profiles $(m \in [16, 128]~\text{MiB}, t \in \{2, 3, 4\})$ directly against the host OpenSSL C backend. It selects the profile within the operator's median latency SLA $T_{\text{SLA}}$ that maximizes area-time cost $C_{\text{AT}} = M \cdot T_d$, and derives a recommended concurrent heap budget $B_{\max} = \max(8192~\text{KiB}, \lfloor f_{\text{ram}} \cdot \text{MemAvailable} \rfloor, 2 m_{\text{best}})$. Algorithm~\ref{alg:calibrate} summarizes this probing and selection procedure.
+
+\begin{algorithm}[htbp]
+\caption{Adaptive RFC 9106 SLA Calibration}
+\label{alg:calibrate}
+\begin{algorithmic}[1]
+\Require SLA latency $T_{\text{SLA}}$, memory bounds $[m_{\min}, m_{\max}]$, lanes $p$, RAM fraction $f_{\text{ram}}$, trials $K$
+\State $\mathcal{P} \gets \textsc{GenerateProfiles}(m_{\min}, m_{\max}, p)$
+\State $\mathcal{S} \gets \emptyset$
+\For{\textbf{each} $(m, t, p) \in \mathcal{P}$}
+    \State $h \gets \textsc{HashProbe}(\text{probe}, m, t, p)$
+    \State $L \gets [\textsc{VerifyLatencyMs}(\text{probe}, h) \text{ for } k = 1 \dots K]$
+    \State $T_{\text{med}} \gets \textsc{Median}(L)$; $C_{\text{AT}} \gets (m / 1024) \cdot (T_{\text{med}} / 1000)$
+    \State $\mathcal{S} \gets \mathcal{S} \cup \{((m, t, p), T_{\text{med}}, C_{\text{AT}})\}$
+\EndFor
+\State $\mathcal{F} \gets \{x \in \mathcal{S} \mid x.T_{\text{med}} \le T_{\text{SLA}}\}$
+\If{$\mathcal{F} \neq \emptyset$}
+    \State $(P^*, T^*, C^*) \gets \arg\max_{x \in \mathcal{F}} (x.C_{\text{AT}}, x.m)$
+\Else
+    \State $(P^*, T^*, C^*) \gets \arg\min_{x \in \mathcal{S}} x.T_{\text{med}}$
+\EndIf
+\State $M_{\text{avail}} \gets \textsc{ReadMemAvailableKiB}()$
+\State $B_{\max} \gets \max(8192, \lfloor f_{\text{ram}} \cdot M_{\text{avail}} \rfloor, 2 \cdot P^*.m)$
+\State \Return $(P^*, T^*, C^*, B_{\max})$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Security Analysis}
+We separate our security analysis into formal analytical guarantees and automated verification across our test suite.
+
+\subsection{Analytical Security Properties}
+We formalize three safety and liveness guarantees of Algorithm~\ref{alg:priority} alongside constant-time and side-channel properties.
+
+\textbf{Theorem 1 (Strict Heap-Ceiling Invariant).} \emph{For any sequence of concurrent verification requests with memory demands $\{m_i\}$ and any thread interleaving, total active KDF arena memory satisfies $\sum_{i \in \mathcal{A}(t)} m_i \le B_{\max}$ at all instants $t \ge 0$, provided $\max_i m_i \le B_{\max}$.}
+\emph{Proof sketch.} The global counter $A$ initializes to $0 \le B_{\max}$. Every increment $A \leftarrow A + m$ occurs exclusively inside mutex $\mu$ after verifying $A + m \le B_{\max}$ (either on fast-path admission or inside \textsc{ReScoreAndWakeEligible} prior to signaling $w.\text{event}$). Every admitted worker executes \textsc{VerifyOpenSSLConstantTime} inside a \texttt{try/finally} block that re-acquires $\mu$ and decrements $A \leftarrow A - m$ even if derivation raises an exception. Thus $0 \le A \le B_{\max}$ is an inductive invariant.
+
+\textbf{Theorem 2 (Bounded Starvation Crossover Time).} \emph{For any aging rate $\gamma_{\text{age}} > 0$, a queued request $r$ of tier $\tau_r > \tau_q$ surpasses a freshly arrived request $q$ of tier $\tau_q$ in priority score after waiting at most $T_{\text{cross}} = \frac{100(\tau_r - \tau_q)}{\gamma_{\text{age}}}$ seconds.}
+\emph{Proof sketch.} At arrival time $t_q$, request $q$ has score $S(q, t_q) = 100\tau_q$. Request $r$, enqueued at $t_r$, has score $S(r, t_q) = 100\tau_r - \gamma_{\text{age}}(t_q - t_r)$. Setting $S(r, t_q) \le S(q, t_q)$ yields $t_q - t_r \ge 100(\tau_r - \tau_q)/\gamma_{\text{age}}$. For example, at $\gamma_{\text{age}} = 25.0\text{ s}^{-1}$, a \texttt{STANDARD} ($\tau=1$) waiter overtakes a fresh \texttt{CRITICAL} ($\tau=0$) arrival after 4.0~s, bounding starvation whenever $\Delta_{\text{to}} > T_{\text{cross}}$.
+
+\textbf{Theorem 3 (Priority-Inversion Race Freedom).} \emph{No newly arriving thread can preempt a woken higher-priority waiter for newly freed heap budget.}
+\emph{Proof sketch.} In naive condition-variable implementations, a releasing worker calls \texttt{notify()} and drops $\mu$, creating a window where an arriving \texttt{BULK} thread acquires $\mu$ and consumes the freed budget before the woken waiter resumes. In Algorithm~\ref{alg:priority}, the releasing worker decrements $A$, re-scores $\mathcal{Q}$, and immediately increments $A \leftarrow A + m_{\text{top}}$ under $\mu$ before calling $w_{\text{top}}.\text{event}.\text{set}()$. Newly arriving threads see the already-reserved $A$ and must enqueue.
+
+\begin{enumerate}
+    \item \textbf{Constant-Time Verification and Pre-Allocation Validation:} Tag comparisons use constant-time \texttt{hmac.compare\_digest}, preventing timing side channels on the final MAC check. In addition, PHC parameter parsing validates RFC~9106 bounds ($m \ge 8p$, $t \ge 1$, $p \ge 1$, salt $\ge 16$~B) before invoking OpenSSL, rejecting malformed or zero-memory digests early.
+    \item \textbf{Cache-Timing Posture:} Argon2id executes its first half-pass using Argon2i data-independent addressing, mitigating L1/L2 cache-timing attacks~\cite{percival2005cache} during initial password mixing while preserving Argon2d's TMTO hardness in subsequent passes.
+\end{enumerate}
+
+\subsection{Automated Property and Unit Verification}
+All 14 automated tests in the project's \texttt{pytest} suite pass against the OpenSSL C backend. Table~\ref{tab:tests} maps each verification group to the formal properties established in Section~V-A.
+
+\begin{table}[htbp]
+\caption{Mapping of Security Properties to Automated Test Suite}
+\begin{center}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llc}
+\toprule
+\textbf{Verification Scope} & \textbf{Verified Invariant} & \textbf{Tests} \\
+\midrule
+RFC Profile Validation & $m \ge 8p$, $N = 2^k$, salt $\ge 16$~B & 2 \\
+PHC Round-Trip \& Dispatch & Constant-time eq, 64~MiB \texttt{maxmem} & 3 \\
+TMTO \& Cost Asymmetry & Monotonic $C_{\text{att}}(\alpha)$ ordering & 2 \\
+FIFO Heap Admission & $\sum m_i \le B_{\max}$, token-bucket shed & 2 \\
+Multi-Tenant Priority & Share cap $\sigma$, aging, \texttt{CRITICAL} isolation & 3 \\
+Variance \& Calibration & Student-$t$ CIs, SLA $M \cdot T_d$ max & 2 \\
+\bottomrule
+\end{tabular}
+}
+\label{tab:tests}
+\end{center}
+\end{table}
+
+\section{Implementation \& Experimental Setup}
+
+\subsection{Python/GIL Interaction and OpenSSL C Backends}
+Argon2id-AuthBench is implemented in Python~3.14.4 using \texttt{cryptography}~46.0.5 (\texttt{Argon2id} and \texttt{PBKDF2HMAC}) and Python's standard \texttt{hashlib.scrypt}, both backed by OpenSSL C \texttt{EVP\_KDF} and \texttt{EVP\_PBE\_scrypt} primitives. Crucially, these C extensions release Python's Global Interpreter Lock (GIL) during key derivation, enabling genuine multi-core parallel execution across \texttt{ThreadPoolExecutor} worker pools up to hardware L3 cache and memory-controller bandwidth limits. Under \texttt{glibc} \texttt{ptmalloc2}, allocations exceeding \texttt{M\_MMAP\_THRESHOLD} (typically $\ge 128$~KiB, which covers all 16--64~MiB Argon2id and Scrypt arenas) are satisfied via \texttt{mmap} and returned promptly to the kernel via \texttt{munmap} upon completion.
+
+\subsection{Testbed Hardware and Measurement Methodology}
+All benchmarks ran on a Linux host running kernel \texttt{7.0.0-43-generic} (\texttt{x86\_64}) equipped with a 16-core Intel Core Ultra~9 285H processor (1 thread/core) and 21,372.6~MiB \texttt{MemAvailable}. Timing measurements used monotonic \texttt{time.perf\_counter()}. Single-thread latency distributions were collected over 20 trials per profile, reporting mean, Student-$t$ 95\% confidence intervals, median ($P_{50}$), interquartile range (IQR), $P_{95}$, $P_{99}$, coefficient of variation (CV), and tail-amplification ratio ($P_{99}/P_{50}$).
+
+\section{Empirical Evaluation}
 
 \subsection{Single-Thread Latency Variance (20 Trials)}
-Table~\ref{tab:variance} reports mean, Student-$t$ 95\% confidence intervals, median, IQR, $P_{95}$, $P_{99}$, CV, and tail-amplification ratio ($P_{99}/P_{50}$). OWASP Argon2id (19~MiB) executes 3.62$\times$ faster than 600k PBKDF2 and 3.72$\times$ faster than 32~MiB Scrypt with tight single-lane spread (IQR 0.51~ms, CV 0.025). Multi-lane Argon2id ($p=4$, 64~MiB) shows higher dispersion (IQR 9.69~ms, CV 0.041) from internal OpenSSL lane synchronization.
+Table~\ref{tab:variance} reports single-thread latency distributions across nine KDF profiles. Two trends stand out. First, OWASP Argon2id (19~MiB, $t=2, p=1$) executes 3.62$\times$ faster than 600k PBKDF2 (31.37~ms vs.\ 113.49~ms) and 3.72$\times$ faster than 32~MiB Scrypt (116.80~ms) while maintaining tight single-lane dispersion (IQR 0.51~ms, CV 0.025). The root cause is architectural: PBKDF2-600k performs 1.2~million sequential SHA-256 compression calls, whereas Argon2id-19M completes two passes of wide BLAKE2b block fills over L3-resident/DRAM buffers with far fewer serial hash rounds. Second, multi-lane Argon2id (64~MiB, $t=3, p=4$) exhibits substantially higher dispersion (IQR 9.69~ms, CV 0.041) than single-lane 64~MiB Scrypt (IQR 0.80~ms, CV 0.002) because four internal OpenSSL threads contend on shared cache lines and slice-synchronization barriers at every quarter-pass boundary. Figure~\ref{fig:latency_bar} contrasts mean latency across all nine profiles.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+    xbar,
+    width=0.92\columnwidth,
+    height=6.0cm,
+    xlabel={Mean Verification Latency [ms] (20 Trials)},
+    symbolic y coords={
+        Argon2id 16M p1,
+        Argon2id 19M p1,
+        PBKDF2 210k,
+        Scrypt 16M,
+        Argon2id 32M p2,
+        PBKDF2 600k,
+        Scrypt 32M,
+        Argon2id 64M p4,
+        Scrypt 64M
+    },
+    ytick=data,
+    xmin=0, xmax=265,
+    nodes near coords,
+    nodes near coords align={horizontal},
+    every node near coord/.append style={font=\tiny},
+    grid=major,
+    label style={font=\footnotesize},
+    tick label style={font=\scriptsize}
+]
+\addplot[fill=blue!45!white, draw=blue!80!black] coordinates {
+    (25.53,Argon2id 16M p1)
+    (31.37,Argon2id 19M p1)
+    (40.00,PBKDF2 210k)
+    (47.92,Scrypt 16M)
+    (84.73,Argon2id 32M p2)
+    (113.49,PBKDF2 600k)
+    (116.80,Scrypt 32M)
+    (153.49,Argon2id 64M p4)
+    (239.97,Scrypt 64M)
+};
+\end{axis}
+\end{tikzpicture}
+}
+\caption{Mean single-thread verification latency across all nine KDF profiles (20 trials, OpenSSL C backend). OWASP Argon2id (19~MiB, $t=2, p=1$) verifies 3.62$\times$ faster than 600k PBKDF2.}
+\label{fig:latency_bar}
+\end{figure}
 
 \begin{table*}[htbp]
 \caption{Single-Thread KDF Latency Distribution \& Student-$t$ 95\% Confidence Intervals (20 Trials)}
@@ -68,13 +403,13 @@ Table~\ref{tab:variance} reports mean, Student-$t$ 95\% confidence intervals, me
 \midrule
 PBKDF2 (210k) & 0.001 & 40.00 & [39.41, 40.59] & 39.73 & 0.09 & 40.11 & 44.30 & 0.031 / 1.12$\times$ \\
 PBKDF2 (600k) & 0.001 & 113.49 & [113.39, 113.58] & 113.45 & 0.26 & 113.72 & 114.02 & 0.002 / 1.01$\times$ \\
-Scrypt (16 MiB) & 16.001 & 47.92 & [47.16, 48.69] & 47.45 & 0.61 & 50.03 & 53.23 & 0.034 / 1.12$\times$ \\
-Scrypt (32 MiB) & 32.001 & 116.80 & [116.53, 117.07] & 116.71 & 0.63 & 117.65 & 118.30 & 0.005 / 1.01$\times$ \\
-Scrypt (64 MiB) & 64.001 & 239.97 & [239.74, 240.20] & 239.98 & 0.80 & 240.80 & 240.90 & 0.002 / 1.00$\times$ \\
-Argon2id (16 MiB, $p=1$) & 16.000 & 25.53 & [25.42, 25.63] & 25.50 & 0.26 & 25.90 & 26.03 & 0.009 / 1.02$\times$ \\
-Argon2id (19 MiB, $p=1$) & 19.000 & 31.37 & [31.00, 31.73] & 31.12 & 0.51 & 32.58 & 33.42 & 0.025 / 1.07$\times$ \\
-Argon2id (32 MiB, $p=2$) & 32.000 & 84.73 & [83.79, 85.66] & 84.35 & 2.19 & 87.74 & 88.44 & 0.024 / 1.05$\times$ \\
-Argon2id (64 MiB, $p=4$) & 64.000 & 153.49 & [150.52, 156.46] & 151.45 & 9.69 & 165.81 & 167.95 & 0.041 / 1.11$\times$ \\
+Scrypt (16~MiB, $N=16384$) & 16.001 & 47.92 & [47.16, 48.69] & 47.45 & 0.61 & 50.03 & 53.23 & 0.034 / 1.12$\times$ \\
+Scrypt (32~MiB, $N=32768$) & 32.001 & 116.80 & [116.53, 117.07] & 116.71 & 0.63 & 117.65 & 118.30 & 0.005 / 1.01$\times$ \\
+Scrypt (64~MiB, $N=65536$) & 64.001 & 239.97 & [239.74, 240.20] & 239.98 & 0.80 & 240.80 & 240.90 & 0.002 / 1.00$\times$ \\
+Argon2id (16~MiB, $t=2, p=1$) & 16.000 & 25.53 & [25.42, 25.63] & 25.50 & 0.26 & 25.90 & 26.03 & 0.009 / 1.02$\times$ \\
+Argon2id (19~MiB, $t=2, p=1$) & 19.000 & 31.37 & [31.00, 31.73] & 31.12 & 0.51 & 32.58 & 33.42 & 0.025 / 1.07$\times$ \\
+Argon2id (32~MiB, $t=2, p=2$) & 32.000 & 84.73 & [83.79, 85.66] & 84.35 & 2.19 & 87.74 & 88.44 & 0.024 / 1.05$\times$ \\
+Argon2id (64~MiB, $t=3, p=4$) & 64.000 & 153.49 & [150.52, 156.46] & 151.45 & 9.69 & 165.81 & 167.95 & 0.041 / 1.11$\times$ \\
 \bottomrule
 \end{tabular}
 }
@@ -82,23 +417,66 @@ Argon2id (64 MiB, $p=4$) & 64.000 & 153.49 & [150.52, 156.46] & 151.45 & 9.69 & 
 \end{center}
 \end{table*}
 
-\subsection{Comparative Area-Time Cost \& Burst Mitigation}
-In 8-run comparative sweeps, PBKDF2-600k (113.12~ms) achieved $0.0001\text{ MiB}\cdot\text{s}$ area-time cost versus $0.5845\text{ MiB}\cdot\text{s}$ for OWASP 19~MiB Argon2id (30.76~ms) and $10.8267\text{ MiB}\cdot\text{s}$ for 64~MiB Argon2id (169.17~ms). At $\alpha=0.125$, 64~MiB Scrypt drops to $8.828\text{ MiB}\cdot\text{s}$ ($4.5\times$ time penalty), whereas 64~MiB Argon2id reaches $86.614\text{ MiB}\cdot\text{s}$ ($64.0\times$ time penalty).
+\subsection{Comparative Area-Time Cost \& TMTO Scaling}
+In 8-run comparative sweeps, PBKDF2-600k (113.12~ms, 8.84~req/s) achieved $0.0001\text{ MiB}\cdot\text{s}$ area-time cost versus $0.5845\text{ MiB}\cdot\text{s}$ for OWASP 19~MiB Argon2id (30.76~ms, 32.51~req/s) and $10.8267\text{ MiB}\cdot\text{s}$ for 64~MiB Argon2id (169.17~ms). Figure~\ref{fig:tmto} plots the effective attacker area-time cost $C_{\text{att}}(\alpha)$ across retained memory fractions $\alpha \in \{1.0, 0.5, 0.25, 0.125\}$. At $\alpha=0.125$ (an $8\times$ memory reduction), 64~MiB Scrypt drops from $15.694$ to $8.828\text{ MiB}\cdot\text{s}$ ($4.5\times$ time penalty), whereas 64~MiB Argon2id escalates to $86.614\text{ MiB}\cdot\text{s}$ ($64.0\times$ time penalty). Because Argon2id ($t \ge 2$) chains data-dependent block references across passes, discarding blocks forces cascading recomputations that grow quadratically with $1/\alpha$.
 
-Table~\ref{tab:conc} summarizes 16-thread burst mitigation across 60-request workloads (12 benign + 48 flood). On homogeneous 19~MiB bursts ($B_{\max}=80000$~KiB), peak arena memory drops by 75.0\% and $P_{99}$ falls by 40.7\%. On heterogeneous bursts mixing Argon2id, 32~MiB Scrypt, and PBKDF2 ($B_{\max}=98304$~KiB), peak arena drops by 83.8\% with 12/12 benign verifications preserved.
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\columnwidth,
+    height=5.6cm,
+    xlabel={Attacker Retained Memory Fraction $\alpha$},
+    ylabel={Effective Area-Time Cost $C_{\text{att}}(\alpha)$ [MiB$\cdot$s]},
+    x dir=reverse,
+    xtick={1.0, 0.5, 0.25, 0.125},
+    xticklabels={1.0, 0.5, 0.25, 0.125},
+    ymode=log,
+    ymin=0.05, ymax=150,
+    grid=major,
+    legend pos=north west,
+    legend style={font=\scriptsize, cells={anchor=west}},
+    label style={font=\footnotesize},
+    tick label style={font=\scriptsize}
+]
+% Argon2id 64 MiB t=3 p=4: at a=1.0 -> 10.827, a=0.5 -> 21.653, a=0.25 -> 43.307, a=0.125 -> 86.614
+\addplot[color=blue!80!black, mark=square*, thick] coordinates {
+    (1.0, 10.827) (0.5, 21.653) (0.25, 43.307) (0.125, 86.614)
+};
+\addlegendentry{Argon2id (64 MiB, $t=3, p=4$)}
+
+% Scrypt 64 MiB: at a=1.0 -> 15.694, a=0.5 -> 11.771, a=0.25 -> 9.809, a=0.125 -> 8.828
+\addplot[color=red!80!black, mark=triangle*, thick, dashed] coordinates {
+    (1.0, 15.694) (0.5, 11.771) (0.25, 9.809) (0.125, 8.828)
+};
+\addlegendentry{Scrypt (64 MiB, $N=65536$)}
+
+% Argon2id 19 MiB t=2 p=1: at a=1.0 -> 0.5845, a=0.5 -> 1.169, a=0.25 -> 2.338, a=0.125 -> 4.676
+\addplot[color=green!60!black, mark=o, thick] coordinates {
+    (1.0, 0.5845) (0.5, 1.169) (0.25, 2.338) (0.125, 4.676)
+};
+\addlegendentry{Argon2id (19 MiB, $t=2, p=1$)}
+\end{axis}
+\end{tikzpicture}
+\caption{Analytical attacker area-time cost $C_{\text{att}}(\alpha)$ under memory reduction $\alpha \in \{1.0, 0.5, 0.25, 0.125\}$. Multi-pass Argon2id ($t \ge 2$) penalizes memory reduction super-linearly, whereas single-pass Scrypt trends toward constant asymptotic area-time.}
+\label{fig:tmto}
+\end{figure}
+
+\subsection{Homogeneous \& Heterogeneous 16-Thread Burst Mitigation}
+Table~\ref{tab:conc} summarizes 16-thread burst mitigation across 60-request workloads (12 benign + 48 flood). On homogeneous 19~MiB Argon2id bursts ($B_{\max}=80000$~KiB / 78.1~MiB), unprotected execution consumed 3,537.4~ms wall time, 664.51~ms $P_{99}$ latency, and 304.0~MiB peak arena. Enabling the admission guard reduced wall time by 3.01$\times$ (to 1,174.7~ms), lowered $P_{99}$ by 40.7\% (to 394.06~ms), capped peak arena at 76.0~MiB ($-75.0\%$), rate-limited 39 flood requests, shed 1 on budget timeout, and verified 12/12 benign logins. On heterogeneous bursts mixing Argon2id (19~MiB), Scrypt (32~MiB), and PBKDF2 (600k) with a 48-request 32~MiB Scrypt flood ($B_{\max}=98304$~KiB / 96~MiB), peak arena fell by 83.8\% (512.0~MiB worst-case to 83.0~MiB) and wall time dropped by 25.3\% (1,420.8~ms to 1,061.9~ms) with 12/12 benign verifications preserved.
 
 \begin{table}[htbp]
 \caption{16-Thread Mixed Burst Workloads (60 Requests, 12 Benign)}
 \begin{center}
 \resizebox{\columnwidth}{!}{%
-\begin{tabular}{lcccc}
+\begin{tabular}{lccccc}
 \toprule
-\textbf{Workload / Mode} & \textbf{Wall (ms)} & \textbf{$P_{99}$ (ms)} & \textbf{Peak Arena} & \textbf{Benign} \\
+\textbf{Workload / Mode} & \textbf{Wall (ms)} & \textbf{Mean (ms)} & \textbf{$P_{99}$ (ms)} & \textbf{Peak Arena} & \textbf{Benign} \\
 \midrule
-Homog.\ Unprotected & 3,537.4 & 664.51 & 304.0 MiB & 12/12 \\
-Homog.\ Guard (78 MiB) & 1,174.7 & 394.06 & 76.0 MiB & 12/12 \\
-Heterog.\ Unprotected & 1,420.8 & 320.50 & 512.0 MiB & 12/12 \\
-Heterog.\ Guard (96 MiB) & 1,061.9 & 315.89 & 83.0 MiB & 12/12 \\
+Homog.\ Unprotected & 3,537.4 & 215.32 & 664.51 & 304.0 MiB & 12/12 \\
+Homog.\ Guard (78.1~MiB) & 1,174.7 & 175.41 & 394.06 & 76.0 MiB & 12/12 \\
+Heterog.\ Unprotected & 1,420.8 & 172.64 & 320.50 & 512.0 MiB & 12/12 \\
+Heterog.\ Guard (96.0~MiB) & 1,061.9 & 176.45 & 315.89 & 83.0 MiB & 12/12 \\
 \bottomrule
 \end{tabular}
 }
@@ -106,8 +484,8 @@ Heterog.\ Guard (96 MiB) & 1,061.9 & 315.89 & 83.0 MiB & 12/12 \\
 \end{center}
 \end{table}
 
-\subsection{Thread-Scaling Contention \& Aging Sensitivity}
-Table~\ref{tab:scaling} sweeps $w \in \{2, 4, 8, 16\}$ threads across a 64-request multi-tenant burst (8 \texttt{CRITICAL}, 16 \texttt{STANDARD}, 40 \texttt{BULK}) capped at $B_{\max}=64$~MiB ($\sigma=0.65$, $\gamma_{\text{age}}=25.0\text{ s}^{-1}$, 250~ms timeout). Unprotected memory scales linearly to 304.0~MiB with $P_{99}$ peaking at 1,713.72~ms (\texttt{CV=1.04} at $w=8$). Both admission guards enforce the 57.0~MiB (3-slot) ceiling; at $w=16$, \texttt{Priority Guard} hits 23.48~req/s, trims wall time by 31.6\% (2,725.7~ms), halves $P_{99}$ to 556.63~ms, and preserves 8/8 \texttt{CRITICAL} logins. Table~\ref{tab:aging} shows that moderate aging ($\gamma_{\text{age}} \in [10, 25]\text{ s}^{-1}$) prevents starvation while avoiding \texttt{BULK} over-promotion observed at $50.0\text{ s}^{-1}$.
+\subsection{Thread-Scaling Contention \& Root-Cause Analysis}
+Table~\ref{tab:scaling} and Figure~\ref{fig:scaling} present the thread-scaling sweep across $w \in \{2, 4, 8, 16\}$ workers on a 64-request multi-tenant burst (8 \texttt{CRITICAL}, 16 \texttt{STANDARD}, 40 \texttt{BULK} targeting 19~MiB Argon2id) under $B_{\max}=64$~MiB ($\sigma=0.65$, $\gamma_{\text{age}}=25.0\text{ s}^{-1}$, $\Delta_{\text{to}}=0.25$~s).
 
 \begin{table*}[htbp]
 \caption{Thread-Scaling Contention Sweep (64 Requests: 8 CRITICAL, 16 STANDARD, 40 BULK; $B_{\max}=64$~MiB)}
@@ -137,6 +515,81 @@ Table~\ref{tab:scaling} sweeps $w \in \{2, 4, 8, 16\}$ threads across a 64-reque
 \end{center}
 \end{table*}
 
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\columnwidth,
+    height=5.2cm,
+    xlabel={Worker Threads ($w$)},
+    ylabel={Peak KDF Arena [MiB]},
+    xtick={2, 4, 8, 16},
+    ymin=0, ymax=330,
+    grid=major,
+    legend pos=north west,
+    legend style={font=\scriptsize},
+    label style={font=\footnotesize},
+    tick label style={font=\scriptsize}
+]
+\addplot[color=red!80!black, mark=square*, thick] coordinates {
+    (2, 38.0) (4, 76.0) (8, 152.0) (16, 304.0)
+};
+\addlegendentry{Unprotected}
+\addplot[color=blue!80!black, mark=triangle*, thick, dashed] coordinates {
+    (2, 38.0) (4, 57.0) (8, 57.0) (16, 57.0)
+};
+\addlegendentry{FIFO Guard ($B_{\max}=64$~MiB)}
+\addplot[color=green!60!black, mark=o, thick] coordinates {
+    (2, 38.0) (4, 57.0) (8, 57.0) (16, 57.0)
+};
+\addlegendentry{Priority Guard ($B_{\max}=64$~MiB)}
+\end{axis}
+\end{tikzpicture}
+
+\vspace{0.3cm}
+
+\begin{tikzpicture}
+\begin{axis}[
+    width=\columnwidth,
+    height=5.2cm,
+    xlabel={Worker Threads ($w$)},
+    ylabel={$P_{99}$ Tail Latency [ms]},
+    xtick={2, 4, 8, 16},
+    ymin=0, ymax=1850,
+    grid=major,
+    legend pos=north west,
+    legend style={font=\scriptsize},
+    label style={font=\footnotesize},
+    tick label style={font=\scriptsize}
+]
+\addplot[color=red!80!black, mark=square*, thick] coordinates {
+    (2, 189.23) (4, 597.55) (8, 1713.72) (16, 1167.92)
+};
+\addlegendentry{Unprotected}
+\addplot[color=blue!80!black, mark=triangle*, thick, dashed] coordinates {
+    (2, 188.74) (4, 575.35) (8, 915.62) (16, 618.54)
+};
+\addlegendentry{FIFO Guard}
+\addplot[color=green!60!black, mark=o, thick] coordinates {
+    (2, 194.19) (4, 384.33) (8, 593.60) (16, 556.63)
+};
+\addlegendentry{Priority Guard}
+\end{axis}
+\end{tikzpicture}
+\caption{Thread-scaling behavior ($w \in \{2, 4, 8, 16\}$) on the 64-request multi-tenant burst. Top: unprotected heap scales linearly to 304.0~MiB, while both guards cap active arenas at 57.0~MiB (3 concurrent 19~MiB slots). Bottom: Priority Guard suppresses $P_{99}$ tail latency by 52.3\% at $w=16$ and cuts dispersion.}
+\label{fig:scaling}
+\end{figure}
+
+Three root-cause mechanisms explain these trends:
+\begin{enumerate}
+    \item \textbf{Memory-Bandwidth Saturation vs.\ Throughput Ceiling:} Unprotected throughput plateaus between 15.11 and 17.30~req/s across $w=2 \dots 16$, even though memory climbs linearly from 38.0~MiB to 304.0~MiB. Once concurrent Argon2id working sets exceed the CPU's shared L3 cache (typically 24--36~MiB), all additional threads stall on DRAM bandwidth and cache-line evictions, driving CV to 1.04 and $P_{99}$ to 1,713.72~ms at $w=8$.
+    \item \textbf{Cache-Friendly Slot Capping:} By capping concurrent arenas to 3 active 19~MiB slots (57.0~MiB peak), both admission guards keep active working sets closer to L3 cache capacity and shed excess \texttt{BULK} load early. At $w=16$, Priority Guard reaches 23.48~req/s (+46.2\% over unprotected), trims wall time by 31.6\% (2,725.7~ms), and halves $P_{99}$ to 556.63~ms ($-52.3\%$).
+    \item \textbf{Share-Cap Interaction at $w=8$:} Under $w=8$, $\sigma=0.65$ restricts \texttt{tenant-crit} to $\lfloor 64 \cdot 0.65 \rfloor = 41$~MiB (2 of the 3 active slots). When \texttt{BULK} requests saturate the initial queue, FIFO Guard drops \texttt{CRITICAL} completion to 3/8 under the 250~ms timeout, whereas Priority Guard preserves tighter dispersion (CV 0.39 vs.\ 0.89) and raises \texttt{CRITICAL} completion to 5/8 at $w=8$ and 8/8 at $w=16$.
+\end{enumerate}
+
+\subsection{Aging Sensitivity \& Adaptive Calibration}
+Table~\ref{tab:aging} evaluates $\gamma_{\text{age}} \in \{0.0, 10.0, 25.0, 50.0\}\text{ s}^{-1}$ at $w=16$ and $B_{\max}=64$~MiB. Strict priority ($\gamma_{\text{age}}=0.0$) achieves 5/8 \texttt{CRITICAL} completion because \texttt{STANDARD} and \texttt{BULK} requests that entered slots early under $\sigma=0.65$ block behind \texttt{CRITICAL} arrivals without draining smoothly, leading to timeout churn. Moderate aging ($\gamma_{\text{age}} \in [10.0, 25.0]\text{ s}^{-1}$) guarantees 8/8 \texttt{CRITICAL} verification while allowing aged \texttt{STANDARD} requests to drain (11/16 to 13/16). Aggressive aging at $50.0\text{ s}^{-1}$ promotes \texttt{BULK} waiters within 4~s, re-introducing tail competition that drops \texttt{CRITICAL} completion to 7/8.
+
 \begin{table}[htbp]
 \caption{Priority Aging-Rate Sensitivity ($w=16$, $B_{\max}=64$~MiB)}
 \begin{center}
@@ -156,11 +609,58 @@ Table~\ref{tab:scaling} sweeps $w \in \{2, 4, 8, 16\}$ threads across a 64-reque
 \end{center}
 \end{table}
 
-\section{Limitations \& Threats to Validity}
-First, our admission guards bound logical KDF arena allocations; OS resident set size (RSS) also reflects \texttt{glibc} allocator retention, though arenas $\ge 128$~KiB generally use \texttt{mmap}/\texttt{munmap} and unmap promptly. Second, OpenSSL C primitives release Python's GIL, enabling true multi-core scaling up to L3 cache bandwidth. Third, distributed clusters should pair per-worker memory guards with upstream edge rate limiting so single-node heap guarantees remain invariant across load balancers.
+On the 21,372.6~MiB \texttt{MemAvailable} host, the adaptive calibrator selected $(19\text{ MiB}, t=2, p=1)$ (45.87~ms median, $0.8715\text{ MiB}\cdot\text{s}$) for a 45~ms SLA target, $(32\text{ MiB}, t=2, p=1)$ (80.89~ms, $2.5884\text{ MiB}\cdot\text{s}$) for 100~ms, and $(64\text{ MiB}, t=2, p=1)$ (174.05~ms, $11.1391\text{ MiB}\cdot\text{s}$) for 180~ms. Figure~\ref{fig:aging} visualizes how $\gamma_{\text{age}}$ balances \texttt{CRITICAL} $P_{99}$ latency against \texttt{CRITICAL} and \texttt{STANDARD} completion rates.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\columnwidth,
+    height=5.2cm,
+    xlabel={Aging Rate $\gamma_{\text{age}}$ [$\text{s}^{-1}$]},
+    ylabel={Verified Requests (out of 8 / 16)},
+    xtick={0, 10, 25, 50},
+    ymin=0, ymax=18,
+    grid=major,
+    legend pos=south east,
+    legend style={font=\scriptsize},
+    label style={font=\footnotesize},
+    tick label style={font=\scriptsize}
+]
+\addplot[color=green!60!black, mark=square*, thick] coordinates {
+    (0, 5) (10, 8) (25, 8) (50, 7)
+};
+\addlegendentry{CRITICAL Verified (of 8)}
+\addplot[color=blue!80!black, mark=o, thick, dashed] coordinates {
+    (0, 12) (10, 11) (25, 13) (50, 11)
+};
+\addlegendentry{STANDARD Verified (of 16)}
+\end{axis}
+\end{tikzpicture}
+\caption{Priority aging-rate sensitivity ($w=16$, $B_{\max}=64$~MiB). Moderate aging ($\gamma_{\text{age}} \in [10, 25]\text{ s}^{-1}$) preserves 8/8 \texttt{CRITICAL} logins while allowing aged \texttt{STANDARD} requests to complete.}
+\label{fig:aging}
+\end{figure}
+
+\section{Discussion, Deployment, \& Threats to Validity}
+
+\subsection{Operational Deployment Guidelines}
+For production authentication gateways, we recommend three practices:
+\begin{enumerate}
+    \item \textbf{Single-Lane Interactive Profiles:} Prefer $p=1$ (e.g., 19~MiB or 32~MiB) for online login endpoints. Multi-lane profiles ($p=4$) increase single-request variance (IQR 9.69~ms at 64~MiB) and add internal thread synchronization overhead when the server already handles concurrent users across separate worker threads.
+    \item \textbf{Heap-to-Cache Sizing:} Size $B_{\max}$ to keep active KDF arenas within $1.5\times$ to $2.5\times$ of L3 cache or a safe fraction of \texttt{MemAvailable}, avoiding DRAM-bandwidth thrashing.
+    \item \textbf{Moderate Priority Aging:} Configure $\gamma_{\text{age}} \in [10, 25]\text{ s}^{-1}$ and $\sigma \in [0.65, 0.75]$ to isolate \texttt{CRITICAL} logins without starving \texttt{STANDARD} users.
+\end{enumerate}
+
+\subsection{Distributed Cluster \& Incremental Migration Integration}
+In containerized deployments (e.g., Kubernetes pods with strict \texttt{memory.max} cgroup limits), an unguarded KDF burst triggers immediate kernel OOM kills rather than graceful HTTP 429/503 responses. Operators should set $B_{\max}$ per worker replica to $\lfloor 0.6 \cdot (M_{\text{pod}} - M_{\text{base}}) \rfloor$, leaving headroom for Python/runtime objects and TLS buffers, while pairing per-pod guards with upstream L7 edge rate limiting at NGINX or Envoy. For legacy credential stores migrating from PBKDF2-600k or Scrypt-32M to OWASP Argon2id-19M, our heterogeneous verifier inspects each stored PHC prefix before admission: legacy PBKDF2 logins consume only 1~KiB of heap budget, and upon successful verification the gateway can transparently re-hash the plaintext password under Argon2id within the same worker slot, gradually reducing average verification latency from 113.49~ms to 31.37~ms.
+
+Consider a concrete sizing example derived from Equation~\eqref{eq:littles_law}. An authentication gateway handling $\lambda = 100$~req/s of OWASP Argon2id-19M ($T_d = 0.03137$~s, $M = 19.0$~MiB) maintains an expected steady-state concurrent KDF occupancy of $M_{\text{concurrent}} = 100 \cdot 0.03137 \cdot 19.0 \approx 59.6$~MiB across roughly 3.14 active slots. Without admission control, a sudden $10\times$ credential-stuffing spike ($\lambda = 1000$~req/s) drives unthrottled demand toward 596~MiB per node, saturating L3 cache bandwidth and spiking $P_{99}$ latency. Enforcing $B_{\max} = 78.1$~MiB (4 slots) with per-client token buckets absorbs benign traffic at steady state while shedding flood bursts in microseconds.
+
+\subsection{Limitations and Threats to Validity}
+First, our admission controllers bound logical KDF arena allocations (peak active KiB). Process resident set size (RSS) reported by Linux also reflects \texttt{glibc} allocator retention, though arenas $\ge 128$~KiB normally use \texttt{mmap}/\texttt{munmap} and unmap promptly. Second, our experiments measure a single-node gateway process; distributed clusters behind L7 load balancers should pair per-instance heap admission with upstream edge rate limiting so single-host memory isolation remains invariant under traffic skew. Third, analytical TMTO curves model idealized parallel recomputation multipliers rather than physical silicon area measurements.
 
 \section{Conclusion}
-RFC 9106 Argon2id delivers decisive offline TMTO resistance and faster server execution than 600k PBKDF2 and 32~MiB Scrypt, but unthrottled bursts drive transient memory past 300~MiB and spike $P_{99}$ latency above 1.1~s. Integrating empirical OpenSSL calibration with heap-bounded, priority-aged admission control caps peak arenas deterministically and preserves critical login availability under active contention.
+RFC~9106 Argon2id delivers decisive offline TMTO resistance and faster single-thread execution than 600k PBKDF2 and 32~MiB Scrypt, yet unthrottled bursts drive transient heap demand past 300~MiB and spike $P_{99}$ latency above 1.1~s. Pairing empirical OpenSSL SLA calibration with bounded-heap, priority-aged admission control caps peak arenas deterministically, suppresses tail-latency variance, and preserves critical login availability under active contention.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
