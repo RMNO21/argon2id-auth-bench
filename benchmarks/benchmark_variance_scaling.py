@@ -7,9 +7,14 @@ Contention Sweep, and Priority Aging Sensitivity Analysis.
 from __future__ import annotations
 
 import concurrent.futures
+import dataclasses
+import datetime
+import json
 import os
+import platform
 import sys
 import time
+from pathlib import Path
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 
@@ -38,7 +43,7 @@ from argon2id_auth_bench.red_engine import (
 )
 
 
-def benchmark_single_thread_variance(trials: int = 20) -> None:
+def benchmark_single_thread_variance(trials: int = 20) -> list[dict]:
     print("-" * 102)
     print(f" 1. Single-Thread KDF Latency Distribution & 95% CI ({trials} trials per profile)")
     print("-" * 102)
@@ -55,6 +60,7 @@ def benchmark_single_thread_variance(trials: int = 20) -> None:
         ("argon2id_64mib_t3_p4", Argon2idKdfEngine(RFC9106_SECOND_RECOMMENDED)),
     ]
 
+    results: list[dict] = []
     for label, engine in cases:
         encoded, _ = engine.hash_password("VarianceAudit!2026")
         samples: list[float] = []
@@ -63,14 +69,17 @@ def benchmark_single_thread_variance(trials: int = 20) -> None:
             assert ok
             samples.append(tel.latency_ms)
         s = VarianceAnalyzer.summarize_latencies(samples)
+        row = {"label": label, **dataclasses.asdict(s)}
+        results.append(row)
         print(
             f"  {label:<22} | mean={s.mean_ms:6.2f} [{s.ci95_low_ms:6.2f},{s.ci95_high_ms:6.2f}] | "
             f"med={s.median_ms:6.2f} | IQR={s.iqr_ms:5.2f} | P95={s.p95_ms:6.2f} | "
             f"P99={s.p99_ms:6.2f} | CV={s.cv:5.3f} | P99/P50={s.tail_amplification_ratio:4.2f}x"
         )
+    return results
 
 
-def benchmark_concurrency_scaling() -> None:
+def benchmark_concurrency_scaling() -> list[dict]:
     print("-" * 102)
     print(" 2. Thread-Scaling Contention Sweep (64 reqs: 8 CRIT + 16 STD + 40 BULK, Budget=64 MiB)")
     print("-" * 102)
@@ -109,9 +118,10 @@ def benchmark_concurrency_scaling() -> None:
             f"adm={p.admitted_requests:2d}/64 | crit={p.critical_verified}/{p.critical_total} | "
             f"med={s.median_ms:6.2f} | P99={s.p99_ms:6.2f} | CV={s.cv:4.2f}"
         )
+    return [dataclasses.asdict(p) for p in points]
 
 
-def benchmark_aging_sensitivity(workers: int = 16) -> None:
+def benchmark_aging_sensitivity(workers: int = 16) -> list[dict]:
     print("-" * 102)
     print(" 3. Priority Aging-Rate Sensitivity (16 threads, Budget=64 MiB, 8 CRIT + 16 STD + 40 BULK)")
     print("-" * 102)
@@ -131,6 +141,7 @@ def benchmark_aging_sensitivity(workers: int = 16) -> None:
         bulk_flood_count=40,
     )
 
+    results: list[dict] = []
     for aging in (0.0, 10.0, 25.0, 50.0):
         ctrl = MultiTenantPriorityController(
             max_memory_budget_kib=65536,
@@ -162,19 +173,53 @@ def benchmark_aging_sensitivity(workers: int = 16) -> None:
         bulk_adm = ctrl.tier_stats[TenantTier.BULK].admitted_requests
         bulk_shed = ctrl.tier_stats[TenantTier.BULK].shed_memory_requests
 
+        results.append({
+            "aging_rate_per_sec": aging,
+            "wall_time_ms": wall_ms,
+            "critical_verified": crit_ok,
+            "critical_total": 8,
+            "critical_summary": dataclasses.asdict(crit_sum),
+            "standard_verified": std_ok,
+            "standard_total": 16,
+            "standard_summary": dataclasses.asdict(std_sum),
+            "bulk_admitted": bulk_adm,
+            "bulk_shed_memory": bulk_shed,
+        })
         print(
             f"  aging={aging:4.1f}/s | wall={wall_ms:7.1f} ms | CRIT={crit_ok}/8 (med={crit_sum.median_ms:5.1f} P99={crit_sum.p99_ms:5.1f}) | "
             f"STD={std_ok}/16 (med={std_sum.median_ms:5.1f} P99={std_sum.p99_ms:5.1f}) | BULK adm={bulk_adm:2d} shed={bulk_shed:2d}"
         )
+    return results
 
 
 def main() -> None:
     print("=" * 102)
     print(" Argon2id-AuthBench Stage 4: Empirical Variance, Scaling & Aging Sensitivity")
     print("=" * 102)
-    benchmark_single_thread_variance(trials=20)
-    benchmark_concurrency_scaling()
-    benchmark_aging_sensitivity()
+    t0 = time.perf_counter()
+    variance = benchmark_single_thread_variance(trials=20)
+    scaling = benchmark_concurrency_scaling()
+    aging = benchmark_aging_sensitivity()
+    wall_s = round(time.perf_counter() - t0, 3)
+
+    out_path = Path(__file__).resolve().parent.parent / "data" / "stage4_results.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "metadata": {
+            "project": "argon2id-auth-bench",
+            "script": "benchmarks/benchmark_variance_scaling.py",
+            "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "python_version": platform.python_version(),
+            "platform": platform.platform(),
+            "cpu_count": os.cpu_count(),
+            "total_wall_s": wall_s,
+        },
+        "single_thread_variance": variance,
+        "concurrency_scaling": scaling,
+        "aging_sensitivity": aging,
+    }
+    out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    print(f"Saved raw telemetry to {out_path}")
     print("=" * 102)
 
 
