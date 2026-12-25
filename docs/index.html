@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bounding KDF Memory-Exhaustion DoS in RFC 9106 Argon2id Authentication Gateways</title>
+  <meta name="description" content="Memory-hard password hashing via Argon2id (RFC 9106) increases offline time-memory trade-off (TMTO) resistance against GPU and ASIC brute-force cracking, yet it introduces an asymmetric online denial-of-service (DoS) vector: each concurrent verification forces the authentication server to allocate t">
+  <meta name="citation_title" content="Bounding KDF Memory-Exhaustion DoS in RFC 9106 Argon2id Authentication Gateways">
+  <meta name="citation_author" content="Tondro, Raman">
+  <meta name="citation_publication_date" content="2026/12/01">
+  <meta name="citation_pdf_url" content="https://raw.githubusercontent.com/RMNO21/argon2id-auth-bench/main/paper/paper.pdf">
+  <meta name="citation_keywords" content="Argon2id; RFC 9106; Scrypt; PBKDF2; Memory-Hard KDF; Denial of Service; Admission Control; Priority Queuing; Tail Latency">
+  <style>
+    body {
+      font-family: Georgia, "Times New Roman", serif;
+      max-width: 780px;
+      margin: 2.5rem auto;
+      padding: 0 1.25rem;
+      line-height: 1.62;
+      color: #1f2328;
+      background: #ffffff;
+    }
+    h1 { font-size: 1.6rem; line-height: 1.3; margin-bottom: 0.4rem; }
+    .meta { color: #57606a; font-size: 0.95rem; margin-bottom: 1.5rem; }
+    .links a {
+      display: inline-block;
+      margin-right: 0.75rem;
+      margin-bottom: 0.5rem;
+      padding: 0.35rem 0.75rem;
+      border: 1px solid #d0d7de;
+      border-radius: 4px;
+      color: #0969da;
+      text-decoration: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 0.88rem;
+    }
+    .links a:hover { background: #f6f8fa; }
+    h2 { font-size: 1.15rem; margin-top: 1.8rem; border-bottom: 1px solid #eaeef2; padding-bottom: 0.25rem; }
+    pre {
+      background: #f6f8fa;
+      border: 1px solid #d0d7de;
+      border-radius: 4px;
+      padding: 0.85rem;
+      overflow-x: auto;
+      font-size: 0.84rem;
+      line-height: 1.45;
+    }
+    footer { margin-top: 2.5rem; font-size: 0.85rem; color: #57606a; border-top: 1px solid #eaeef2; padding-top: 0.75rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Bounding KDF Memory-Exhaustion DoS in RFC 9106 Argon2id Authentication Gateways</h1>
+    <p class="meta">Raman Tondro &middot; Version 1.0.0 &middot; 2026-12-01 &middot; Apache-2.0 License</p>
+    <div class="links">
+      <a href="https://raw.githubusercontent.com/RMNO21/argon2id-auth-bench/main/paper/paper.pdf">PDF Preprint</a>
+      <a href="https://github.com/RMNO21/argon2id-auth-bench">Source Code &amp; Benchmarks</a>
+      <a href="https://github.com/RMNO21/argon2id-auth-bench/releases/tag/v1.0.0">Release v1.0.0</a>
+    </div>
+  </header>
+
+  <section>
+    <h2>Abstract</h2>
+    <p>Memory-hard password hashing via Argon2id (RFC 9106) increases offline time-memory trade-off (TMTO) resistance against GPU and ASIC brute-force cracking, yet it introduces an asymmetric online denial-of-service (DoS) vector: each concurrent verification forces the authentication server to allocate tens of megabytes of transient heap state. We present Argon2id-AuthBench, an empirical measurement, analytical cost-asymmetry, and concurrency-control framework comparing RFC 9106 Argon2id against PBKDF2-HMAC-SHA256 (RFC 8018) and Scrypt (RFC 7914). On a 16-core Intel Core Ultra 9 285H Linux host running Python 3.14.4 with OpenSSL C cryptographic backends, 20-trial sweeps confirm that OWASP Argon2id (19 MiB, t=2, p=1) verifies in 31.37 ms mean latency (95% CI [31.00, 31.73] ms) versus 113.49 ms for 600,000-iteration PBKDF2 while delivering four orders of magnitude higher area-time cost (0.5845 MiBcdots vs.\ 0.0001 MiBcdots). Pairing a global heap-budget semaphore (B_max) with per-client token buckets reduces peak concurrent KDF arena allocation by 75.0% on homogeneous 19 MiB bursts (304.0 MiB to 76.0 MiB) and by 83.8% on heterogeneous multi-KDF bursts (512.0 MiB worst-case to 83.0 MiB), preserving 12/12 legitimate logins. Across a 64-request multi-tenant contention sweep at B_max=64 MiB (w=16 threads), priority-aged admission caps peak arenas at 57.0 MiB, lowers P_99 tail latency by 52.3% (1,167.92 ms to 556.63 ms), raises throughput to 23.48 req/s, and preserves 8/8 CRITICAL authentications.</p>
+    <p><strong>Keywords:</strong> Argon2id, RFC 9106, Scrypt, PBKDF2, Memory-Hard KDF, Denial of Service, Admission Control, Priority Queuing, Tail Latency</p>
+  </section>
+
+  <section>
+    <h2>BibTeX Citation</h2>
+    <pre>@misc{tondro2026argon2id,
+  author = {Tondro, Raman},
+  title = {Bounding KDF Memory-Exhaustion DoS in RFC 9106 Argon2id Authentication Gateways},
+  year = {2026},
+  note = {Preprint, version 1.0.0},
+  url = {https://github.com/RMNO21/argon2id-auth-bench}
+}</pre>
+  </section>
+
+  <footer>
+    <p>Contact: <a href="mailto:tondroraman83@gmail.com">tondroraman83@gmail.com</a> &middot; <a href="https://github.com/RMNO21">github.com/RMNO21</a></p>
+  </footer>
+</body>
+</html>
